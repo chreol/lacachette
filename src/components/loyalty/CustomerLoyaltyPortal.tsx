@@ -22,6 +22,8 @@ import {
   X,
   Info,
   Tag,
+  Maximize2,
+  Zap,
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
 import type {
@@ -56,6 +58,14 @@ interface CartItem {
 }
 
 const COUNTRY_CODES = ["+237", "+33", "+1", "+241", "+225", "+236", "Autre"];
+
+const TRANSPORT_ZONES = [
+  { id: "ekie", label: "Ékié / Proximité (0 FCFA)", fee: 0, outOfService: false },
+  { id: "mvan", label: "Mvan / Nsam / Efoulan (1 000 FCFA)", fee: 1000, outOfService: false },
+  { id: "centre", label: "Centre-ville / Bastos / Tsinga (1 500 FCFA)", fee: 1500, outOfService: false },
+  { id: "odza", label: "Odza / Simbock / Etoudi (2 000 FCFA)", fee: 2000, outOfService: false },
+  { id: "hors_zone", label: "Hors zone de service (retrait au restaurant)", fee: 0, outOfService: true },
+] as const;
 
 function splitPhone(full: string): { dial: string; num: string } {
   const clean = (full || "").trim();
@@ -105,6 +115,10 @@ export default function CustomerLoyaltyPortal({
   const [deliveryRecipientPhone, setDeliveryRecipientPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Orange Money");
   const [paymentGuideOpen, setPaymentGuideOpen] = useState(false);
+  const [qrZoomed, setQrZoomed] = useState(false);
+  const [transportZoneId, setTransportZoneId] = useState<string>("ekie");
+  const [iwopayOperator, setIwopayOperator] = useState<"om" | "momo">("om");
+  const [iwopayLoading, setIwopayLoading] = useState(false);
   const [paymentProofUrl, setPaymentProofUrl] = useState("");
   const [iwopayOrderNumber, setIwopayOrderNumber] = useState("");
   const [extraNotes, setExtraNotes] = useState("");
@@ -240,7 +254,57 @@ export default function CustomerLoyaltyPortal({
     () => cart.reduce((sum, item) => sum + item.price * item.quantity, 0),
     [cart],
   );
-  const estimatedPoints = cartTotal > 0 ? Math.max(10, Math.floor(cartTotal / 1000)) : 0;
+  const selectedZone = useMemo(
+    () => TRANSPORT_ZONES.find((z) => z.id === transportZoneId) ?? TRANSPORT_ZONES[0],
+    [transportZoneId],
+  );
+  const transportFee =
+    deliveryMode === "Sur place" || selectedZone.outOfService ? 0 : selectedZone.fee;
+  const finalTotal = cartTotal + (cartTotal > 0 ? transportFee : 0);
+  const estimatedPoints = finalTotal > 0 ? Math.max(10, Math.floor(finalTotal / 1000)) : 0;
+
+  const handleInitiateIwopay = async () => {
+    setError(null);
+    setNotice(null);
+    if (finalTotal < 500) {
+      setError("Ajoutez d'abord des plats au panier.");
+      return;
+    }
+    const digits = orderPhone.replace(/\D/g, "").slice(-9);
+    if (digits.length !== 9) {
+      setError("Saisissez un numéro à 9 chiffres pour le paiement IWOPAY.");
+      return;
+    }
+    setIwopayLoading(true);
+    try {
+      const res = await fetch("/api/payments/iwopay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          operator: iwopayOperator,
+          phone9Digits: digits,
+          amount: finalTotal,
+        }),
+      });
+      const json = (await res.json()) as {
+        externalId?: string;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.externalId) {
+        setError(json.error ?? "Impossible de démarrer le paiement IWOPAY.");
+        return;
+      }
+      setIwopayOrderNumber(json.externalId);
+      setNotice(
+        `Paiement IWOPAY lancé (${json.externalId}). ${json.message ?? "Validez sur votre téléphone puis soumettez votre commande."}`,
+      );
+    } catch {
+      setError("Erreur réseau lors de l'appel IWOPAY.");
+    } finally {
+      setIwopayLoading(false);
+    }
+  };
 
   const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -294,13 +358,15 @@ export default function CustomerLoyaltyPortal({
       return;
     }
 
-    const itemsSummary = cart.map((c) => `${c.quantity}x ${c.name}`).join(", ");
+    const itemsSummary =
+      cart.map((c) => `${c.quantity}x ${c.name}`).join(", ") +
+      (transportFee > 0 ? ` (+ Transport ${transportFee.toLocaleString("fr-FR")} FCFA)` : "");
     const res = await fetch("/api/loyalty", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "create_order",
-        amountFcfa: cartTotal,
+        amountFcfa: finalTotal,
         itemsSummary,
         items: cart,
         rewardCodeUsed,
@@ -731,9 +797,11 @@ export default function CustomerLoyaltyPortal({
                   );
                 })}
                 <div className="flex justify-between pt-2 border-t border-[#4A2C20]/40 text-sm font-bold text-[#C59A4A]">
-                  <span>Total panier</span>
                   <span>
-                    {cartTotal.toLocaleString("fr-FR")} FCFA{" "}
+                    Total à régler{transportFee > 0 ? ` (incl. ${transportFee} FCFA transport)` : ""}
+                  </span>
+                  <span>
+                    {finalTotal.toLocaleString("fr-FR")} FCFA{" "}
                     <span className="text-emerald-400 text-xs">(+{estimatedPoints} pts)</span>
                   </span>
                 </div>
@@ -828,6 +896,31 @@ export default function CustomerLoyaltyPortal({
               </div>
             </div>
 
+            {/* Zone & frais de transport pour À emporter ou Livraison */}
+            {(deliveryMode === "À emporter" || deliveryMode === "Livraison") && (
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-xl p-3 space-y-2">
+                <label className="block text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Zone &amp; Frais de transport ({deliveryMode})
+                </label>
+                <select
+                  value={transportZoneId}
+                  onChange={(e) => setTransportZoneId(e.target.value)}
+                  className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none"
+                >
+                  {TRANSPORT_ZONES.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.label}
+                    </option>
+                  ))}
+                </select>
+                {selectedZone.outOfService && (
+                  <p className="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-xl px-3 py-2">
+                    ⚠️ Votre zone est hors de notre service de transport : merci de vous rapprocher du restaurant <strong>La Cachette (Ékié, Yaoundé)</strong> pour récupérer votre commande.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Formulaire complet de livraison si Livraison */}
             {deliveryMode === "Livraison" && (
               <div className="bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-xl p-3 space-y-2.5">
@@ -887,15 +980,47 @@ export default function CustomerLoyaltyPortal({
               </div>
             )}
 
+            {paymentMethod === "Espèces en caisse" && (
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8]/80">
+                💵 <strong>Paiement en caisse :</strong> les informations pour le règlement en caisse vous seront communiquées une fois votre commande prête.
+              </div>
+            )}
+
             {paymentMethod === "IWOPAY" && (
-              <input
-                type="text"
-                required
-                placeholder="Numéro de commande enregistré sur IWOPAY *"
-                value={iwopayOrderNumber}
-                onChange={(e) => setIwopayOrderNumber(e.target.value)}
-                className="w-full bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-              />
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl p-3 space-y-2.5">
+                <p className="text-xs text-[#C59A4A] font-semibold">
+                  Tunnel de paiement automatique IWOPAY (Chreol Empire API)
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={iwopayOperator}
+                    onChange={(e) => setIwopayOperator(e.target.value as "om" | "momo")}
+                    className="bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none"
+                  >
+                    <option value="om">Orange Money (OM)</option>
+                    <option value="momo">MTN Mobile Money (MoMo)</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={iwopayLoading || cart.length === 0}
+                    onClick={() => void handleInitiateIwopay()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold disabled:opacity-40"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    {iwopayLoading
+                      ? "Lancement…"
+                      : `Lancer paiement IWOPAY (${finalTotal.toLocaleString("fr-FR")} FCFA)`}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder="Numéro de commande enregistré sur IWOPAY *"
+                  value={iwopayOrderNumber}
+                  onChange={(e) => setIwopayOrderNumber(e.target.value)}
+                  className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
             )}
 
             {/* Carte cadeau + Code promo */}
@@ -938,7 +1063,7 @@ export default function CustomerLoyaltyPortal({
               disabled={cart.length === 0}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-40"
             >
-              Valider ma commande ({cartTotal.toLocaleString("fr-FR")} FCFA · +{estimatedPoints} pts)
+              Valider ma commande ({finalTotal.toLocaleString("fr-FR")} FCFA · +{estimatedPoints} pts)
             </button>
           </form>
 
@@ -993,14 +1118,25 @@ export default function CustomerLoyaltyPortal({
                 <button
                   type="button"
                   onClick={() => setPaymentGuideOpen(false)}
-                  className="text-[#E8D8B8]/50 hover:text-[#E8D8B8]"
+                  aria-label="Fermer"
+                  className="p-1.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              {/* Visuel officiel du marchand */}
-              <div className="rounded-2xl overflow-hidden border border-[#4A2C20]/60 bg-[#0F0D0A]">
+              {/* Montant total à régler */}
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/50 rounded-2xl p-3.5 text-center">
+                <p className="text-[11px] uppercase tracking-wider text-[#E8D8B8]/60">
+                  Montant total à régler pour la commande
+                </p>
+                <p className="text-2xl font-bold text-[#C59A4A] mt-0.5">
+                  {finalTotal.toLocaleString("fr-FR")} FCFA
+                </p>
+              </div>
+
+              {/* Visuel officiel du marchand + zoom 1 clic */}
+              <div className="relative rounded-2xl overflow-hidden border border-[#4A2C20]/60 bg-[#0F0D0A] group">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={
@@ -1009,8 +1145,16 @@ export default function CustomerLoyaltyPortal({
                       : "/images/payments/orange-money.jpg"
                   }
                   alt={paymentMethod}
-                  className="w-full max-h-64 object-contain mx-auto"
+                  onClick={() => setQrZoomed(true)}
+                  className="w-full max-h-64 object-contain mx-auto cursor-zoom-in"
                 />
+                <button
+                  type="button"
+                  onClick={() => setQrZoomed(true)}
+                  className="mt-2 mb-2 mx-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/40 text-xs font-semibold text-[#C59A4A] hover:bg-[#C59A4A] hover:text-[#171310] transition-colors"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" /> Voir le QR Code marchand en grand
+                </button>
               </div>
 
               {/* Étapes pas à pas */}
@@ -1018,10 +1162,10 @@ export default function CustomerLoyaltyPortal({
                 {paymentMethod === "MTN Mobile Money" ? (
                   <>
                     <li>
-                      Composez <strong className="text-[#C59A4A]">*126*4*25262507*{cartTotal || "Montant"}#</strong> (ou scannez le QR MoMo Pay) — Marchand : <strong>CHREOL EMPIRE SARL</strong>.
+                      Composez <strong className="text-[#C59A4A]">*126*4*25262507*{finalTotal || "Montant"}#</strong> (ou scannez le QR MoMo Pay) — Marchand : <strong>CHREOL EMPIRE SARL</strong>.
                     </li>
                     <li>
-                      Vérifiez le montant exact (<strong className="text-[#C59A4A]">{cartTotal.toLocaleString("fr-FR")} FCFA</strong>) et confirmez avec votre code PIN.
+                      Vérifiez le montant exact (<strong className="text-[#C59A4A]">{finalTotal.toLocaleString("fr-FR")} FCFA</strong>) et confirmez avec votre code PIN.
                     </li>
                     <li>
                       Faites une <strong>capture d&apos;écran</strong> du SMS / reçu de confirmation.
@@ -1033,7 +1177,7 @@ export default function CustomerLoyaltyPortal({
                       Composez <strong className="text-[#C59A4A]">#150*47#</strong> avec le code marchand <strong className="text-[#C59A4A]">1052061</strong> (ou scannez le QR via <strong>Max it CM</strong>) — Marchand : <strong>CHREOL EMPIRE SARL</strong>.
                     </li>
                     <li>
-                      Entrez le montant exact (<strong className="text-[#C59A4A]">{cartTotal.toLocaleString("fr-FR")} FCFA</strong>) et validez avec votre code secret.
+                      Entrez le montant exact (<strong className="text-[#C59A4A]">{finalTotal.toLocaleString("fr-FR")} FCFA</strong>) et validez avec votre code secret.
                     </li>
                     <li>
                       Faites une <strong>capture d&apos;écran</strong> du reçu de confirmation.
@@ -1079,6 +1223,43 @@ export default function CustomerLoyaltyPortal({
             </div>
           </div>
         )}
+
+      {/* ── ZOOM PLEIN ÉCRAN QR CODE MARCHAND ── */}
+      {qrZoomed && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setQrZoomed(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-2xl w-full bg-[#171310] border border-[#C59A4A]/60 rounded-3xl p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-[#C59A4A]">
+                QR Code Marchand · {paymentMethod} ({finalTotal.toLocaleString("fr-FR")} FCFA)
+              </span>
+              <button
+                type="button"
+                onClick={() => setQrZoomed(false)}
+                aria-label="Fermer le zoom QR"
+                className="p-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20] text-[#E8D8B8] hover:text-[#C59A4A]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={
+                paymentMethod === "MTN Mobile Money"
+                  ? "/images/payments/mtn-momo.jpg"
+                  : "/images/payments/orange-money.jpg"
+              }
+              alt={`QR Code ${paymentMethod} en grand`}
+              className="w-full max-h-[80vh] object-contain rounded-2xl mx-auto"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
