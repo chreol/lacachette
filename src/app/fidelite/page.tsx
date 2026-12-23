@@ -17,17 +17,14 @@ export default async function LoyaltyPage() {
   return (
     <div className="min-h-screen bg-[#171310] text-[#E8D8B8] flex flex-col">
       <Navbar />
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-28 pb-16 space-y-8">
-        <div className="text-center space-y-2">
-          <p className="text-xs uppercase tracking-[0.25em] text-[#C59A4A]">
-            Programme Privilège
-          </p>
-          <h1 className="font-[family-name:var(--font-playfair)] text-3xl sm:text-4xl text-[#E8D8B8]">
-            Espace Fidélité &amp; Carte QR
+      <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 pt-20 pb-10 space-y-3">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h1 className="font-[family-name:var(--font-playfair)] text-lg sm:text-2xl text-[#E8D8B8]">
+            Espace Fidélité &amp; Commande
           </h1>
-          <p className="text-sm text-[#E8D8B8]/60 max-w-xl mx-auto">
-            Cumulez des points à chaque commande marquée payée et débloquez des cocktails, entrées, menus offerts et accès VIP.
-          </p>
+          <span className="text-[10px] uppercase tracking-widest text-[#C59A4A]">
+            Programme VIP
+          </span>
         </div>
         <CustomerLoyaltyPortal menuItems={menuItems} />
       </main>

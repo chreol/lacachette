@@ -353,7 +353,14 @@ export async function POST(request: NextRequest) {
     const customer = crm.customers.find((c) => c.id === customerId);
     if (!customer) return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
 
-    const pointsEarned = Math.max(10, Math.floor(parsed.data.amountFcfa / 1000));
+    const itemsPoints =
+      Array.isArray(parsed.data.items) && parsed.data.items.length > 0
+        ? parsed.data.items.reduce(
+            (sum, item) => sum + Math.max(1, Math.floor((item.price * item.quantity) / 1000)),
+            0,
+          )
+        : Math.max(1, Math.floor(parsed.data.amountFcfa / 1000));
+    const pointsEarned = itemsPoints;
     const fullName =
       [parsed.data.customerFirstName, parsed.data.customerLastName].filter(Boolean).join(" ") ||
       customer.name;

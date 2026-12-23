@@ -24,6 +24,8 @@ import {
   Tag,
   Maximize2,
   Zap,
+  ChevronDown,
+  CalendarDays,
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
 import type {
@@ -66,6 +68,17 @@ const TRANSPORT_ZONES = [
   { id: "odza", label: "Odza / Simbock / Etoudi (2 000 FCFA)", fee: 2000, outOfService: false },
   { id: "hors_zone", label: "Hors zone de service (retrait au restaurant)", fee: 0, outOfService: true },
 ] as const;
+
+function detectCameroonOperator(digits: string): "om" | "momo" {
+  const clean = digits.replace(/\D/g, "").slice(-9);
+  const p3 = Number(clean.slice(0, 3));
+  // MTN Cameroun : 650-654, 670-679, 680-684
+  if ((p3 >= 650 && p3 <= 654) || (p3 >= 670 && p3 <= 679) || (p3 >= 680 && p3 <= 684)) {
+    return "momo";
+  }
+  // Orange Cameroun : 655-659, 685-689, 690-699
+  return "om";
+}
 
 function splitPhone(full: string): { dial: string; num: string } {
   const clean = (full || "").trim();
@@ -115,9 +128,20 @@ export default function CustomerLoyaltyPortal({
   const [deliveryRecipientPhone, setDeliveryRecipientPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Orange Money");
   const [paymentGuideOpen, setPaymentGuideOpen] = useState(false);
+  const [iwopayPopupOpen, setIwopayPopupOpen] = useState(false);
   const [qrZoomed, setQrZoomed] = useState(false);
+  const [vipQrZoomed, setVipQrZoomed] = useState(false);
+  const [tiersOpen, setTiersOpen] = useState(false);
+  const [portalTab, setPortalTab] = useState<"order" | "reserve">("order");
+  const [resDate, setResDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [resTime, setResTime] = useState("19:00");
+  const [resGuests, setResGuests] = useState(2);
+  const [resSpace, setResSpace] = useState<"terrasse" | "salle" | "vip" | "privatisation-vip">("salle");
+  const [resMessage, setResMessage] = useState("");
+  const [resSubmitting, setResSubmitting] = useState(false);
   const [transportZoneId, setTransportZoneId] = useState<string>("ekie");
   const [iwopayOperator, setIwopayOperator] = useState<"om" | "momo">("om");
+  const [iwopayPhone, setIwopayPhone] = useState<string>("");
   const [iwopayLoading, setIwopayLoading] = useState(false);
   const [paymentProofUrl, setPaymentProofUrl] = useState("");
   const [iwopayOrderNumber, setIwopayOrderNumber] = useState("");
@@ -261,7 +285,15 @@ export default function CustomerLoyaltyPortal({
   const transportFee =
     deliveryMode === "Sur place" || selectedZone.outOfService ? 0 : selectedZone.fee;
   const finalTotal = cartTotal + (cartTotal > 0 ? transportFee : 0);
-  const estimatedPoints = finalTotal > 0 ? Math.max(10, Math.floor(finalTotal / 1000)) : 0;
+  // Somme exacte des points par rapport aux menus sélectionnés dans le panier
+  const estimatedPoints = useMemo(
+    () =>
+      cart.reduce(
+        (sum, c) => sum + Math.max(1, Math.floor((c.price * c.quantity) / 1000)),
+        0,
+      ),
+    [cart],
+  );
 
   const handleInitiateIwopay = async () => {
     setError(null);
@@ -270,7 +302,7 @@ export default function CustomerLoyaltyPortal({
       setError("Ajoutez d'abord des plats au panier.");
       return;
     }
-    const digits = orderPhone.replace(/\D/g, "").slice(-9);
+    const digits = (iwopayPhone || orderPhone).replace(/\D/g, "").slice(-9);
     if (digits.length !== 9) {
       setError("Saisissez un numéro à 9 chiffres pour le paiement IWOPAY.");
       return;
@@ -324,8 +356,52 @@ export default function CustomerLoyaltyPortal({
     setPaymentMethod(next);
     if (next === "Orange Money" || next === "MTN Mobile Money") {
       setPaymentGuideOpen(true);
+      setIwopayPopupOpen(false);
+    } else if (next === "IWOPAY") {
+      const digits = orderPhone.replace(/\D/g, "").slice(-9);
+      setIwopayPhone(digits);
+      const detected = detectCameroonOperator(digits);
+      setIwopayOperator(detected);
+      setIwopayPopupOpen(true);
+      setPaymentGuideOpen(false);
     } else {
       setPaymentGuideOpen(false);
+      setIwopayPopupOpen(false);
+    }
+  };
+
+  const handleClientReservation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customer) return;
+    setError(null);
+    setNotice(null);
+    setResSubmitting(true);
+    try {
+      const res = await fetch("/api/reservations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: `${firstName} ${lastName}`.trim() || customer.name,
+          phone: customer.phone,
+          email: customer.email,
+          date: resDate,
+          time: resTime,
+          guests: resGuests,
+          space: resSpace,
+          message: resMessage.trim() || undefined,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(json.error ?? "Impossible d'enregistrer la réservation.");
+        return;
+      }
+      setNotice("Réservation de table/salon enregistrée ! Vous recevrez une confirmation.");
+      setResMessage("");
+    } catch {
+      setError("Erreur réseau lors de la réservation.");
+    } finally {
+      setResSubmitting(false);
     }
   };
 
@@ -526,16 +602,76 @@ export default function CustomerLoyaltyPortal({
     points: customer.points,
   });
   const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&bgcolor=171310&color=C59A4A&data=${encodeURIComponent(qrPayload)}`;
+  const qrUrlLarge = `https://api.qrserver.com/v1/create-qr-code/?size=360x360&bgcolor=171310&color=C59A4A&data=${encodeURIComponent(qrPayload)}`;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
+      {/* Carte de fidélité ultra-compacte : 3 cases points à gauche + QR tout en haut à droite */}
+      <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-[#C59A4A]/45 rounded-2xl p-3 sm:p-4 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-[#C59A4A] font-semibold truncate">
+                  {customer.name} {customer.memberNumber ? `· #${String(customer.memberNumber).padStart(4, "0")}` : ""}
+                </p>
+                <p className="text-[10px] text-[#E8D8B8]/50 truncate">{customer.phone}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-1 text-[10px] text-[#E8D8B8]/50 hover:text-red-400 flex-shrink-0"
+              >
+                <LogOut className="w-3 h-3" /> Sortir
+              </button>
+            </div>
+
+            {/* 3 cases de points à gauche du QR */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-lg px-2 py-1.5 text-center">
+                <p className="text-[9px] text-[#E8D8B8]/50 leading-none">Dispo</p>
+                <p className="text-xs sm:text-sm font-bold text-[#C59A4A] mt-0.5">{customer.points} pts</p>
+              </div>
+              <div className="bg-[#0F0D0A] border border-emerald-700/40 rounded-lg px-2 py-1.5 text-center">
+                <p className="text-[9px] text-[#E8D8B8]/50 leading-none">Collectés</p>
+                <p className="text-xs sm:text-sm font-bold text-emerald-400 mt-0.5">
+                  {customer.totalPointsEarned ?? customer.points} pts
+                </p>
+              </div>
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-lg px-2 py-1.5 text-center">
+                <p className="text-[9px] text-[#E8D8B8]/50 leading-none">Dépensé</p>
+                <p className="text-xs sm:text-sm font-bold text-[#E8D8B8] mt-0.5">
+                  {customer.totalSpentFcfa.toLocaleString("fr-FR")} F
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* QR Code compact tout en haut à droite (cliquable pour agrandir) */}
+          <button
+            type="button"
+            onClick={() => setVipQrZoomed(true)}
+            title="Cliquer pour afficher le QR Code en grand"
+            aria-label="Afficher ma carte QR VIP en grand"
+            className="bg-[#171310] border border-[#C59A4A]/40 hover:border-[#C59A4A] rounded-xl p-1.5 text-center flex-shrink-0 cursor-zoom-in transition-colors"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={qrUrl} alt="QR Code Fidélité" width={68} height={68} className="rounded-lg w-16 h-16 sm:w-[72px] sm:h-[72px]" />
+            <p className="text-[8px] text-[#C59A4A] flex items-center justify-center gap-0.5 mt-0.5">
+              <Maximize2 className="w-2.5 h-2.5" /> Agrandir
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {/* Messages juste après la carte */}
       {notice && (
-        <div className="bg-emerald-950/50 border border-emerald-700/50 text-emerald-300 rounded-2xl px-4 py-3 text-sm flex items-center gap-2">
+        <div className="bg-emerald-950/50 border border-emerald-700/50 text-emerald-300 rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" /> {notice}
         </div>
       )}
       {error && (
-        <div className="bg-red-950/50 border border-red-800/50 text-red-300 rounded-2xl px-4 py-3 text-sm">
+        <div className="bg-red-950/50 border border-red-800/50 text-red-300 rounded-xl px-3.5 py-2.5 text-xs">
           {error}
         </div>
       )}
@@ -591,55 +727,72 @@ export default function CustomerLoyaltyPortal({
         </div>
       )}
 
-      {/* Carte de fidélité avec QR Code */}
-      <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-[#C59A4A]/45 rounded-3xl p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-2xl">
-        <div className="space-y-3 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] uppercase tracking-[0.25em] text-[#C59A4A] font-semibold">
-              Carte Fidélité VIP {customer.memberNumber ? `#${String(customer.memberNumber).padStart(4, "0")}` : ""} · La Cachette
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1 text-xs text-[#E8D8B8]/50 hover:text-red-400"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Déconnexion
-            </button>
-          </div>
-          <h2 className="font-[family-name:var(--font-playfair)] text-3xl text-[#E8D8B8]">
-            {customer.name}
-          </h2>
-          <p className="text-xs text-[#E8D8B8]/60">
-            {customer.email} · {customer.phone} · Token : <span className="text-[#C59A4A]">{customer.qrCodeToken}</span>
-          </p>
+      {/* Paliers de fidélité en menu déroulant (replié par défaut pour gain d'espace mobile) */}
+      <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setTiersOpen((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#4A2C20]/20 transition-colors"
+        >
+          <span className="text-sm font-semibold text-[#E8D8B8] flex items-center gap-2">
+            <Award className="w-4 h-4 text-[#C59A4A]" />
+            Paliers de fidélité &amp; Cadeaux ({tiers.length})
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#C59A4A] transition-transform ${tiersOpen ? "rotate-180" : ""}`}
+          />
+        </button>
 
-          <div className="pt-2 flex flex-wrap items-center gap-3">
-            <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-2xl px-4 py-3">
-              <p className="text-[11px] text-[#E8D8B8]/50">Points disponibles</p>
-              <p className="text-2xl font-bold text-[#C59A4A]">{customer.points} pts</p>
+        {tiersOpen && (
+          <div className="p-4 pt-1 border-t border-[#4A2C20]/40 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {tiers.map((tier) => {
+                const pct = Math.min(100, Math.round((customer.points / tier.pointsRequired) * 100));
+                return (
+                  <div key={tier.id} className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#E8D8B8]">{tier.title}</span>
+                      <span className="text-[#C59A4A] font-bold">{tier.pointsRequired} pts</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#1a1614] overflow-hidden">
+                      <div className="h-full bg-[#C59A4A] rounded-full" style={{ width: `${pct}%` }} />
+                    </div>
+                    <p className="text-[11px] text-[#E8D8B8]/50">{tier.options.join(" · ")}</p>
+                  </div>
+                );
+              })}
             </div>
-            <div className="bg-[#0F0D0A] border border-emerald-700/40 rounded-2xl px-4 py-3">
-              <p className="text-[11px] text-[#E8D8B8]/50">Total collecté</p>
-              <p className="text-2xl font-bold text-emerald-400">
-                {customer.totalPointsEarned ?? customer.points} pts
-              </p>
-            </div>
-            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl px-4 py-3">
-              <p className="text-[11px] text-[#E8D8B8]/50">Total dépensé</p>
-              <p className="text-xl font-bold text-[#E8D8B8]">
-                {customer.totalSpentFcfa.toLocaleString("fr-FR")} FCFA
-              </p>
-            </div>
-          </div>
-        </div>
 
-        <div className="bg-[#171310] border border-[#C59A4A]/40 rounded-2xl p-3 text-center space-y-1.5 flex-shrink-0">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={qrUrl} alt="QR Code Fidélité" width={160} height={160} className="rounded-xl" />
-          <p className="text-[10px] text-[#C59A4A] flex items-center justify-center gap-1">
-            <QrCode className="w-3 h-3" /> À présenter en caisse
-          </p>
-        </div>
+            {customer.rewardsClaimed.length > 0 && (
+              <div className="pt-2 border-t border-[#4A2C20]/50 space-y-1.5">
+                <p className="text-xs font-semibold text-[#C59A4A] flex items-center gap-1.5">
+                  <Gift className="w-3.5 h-3.5" /> Mes cadeaux réclamés
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {customer.rewardsClaimed.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between text-xs bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-3 py-2"
+                    >
+                      <span>
+                        <strong className="text-[#C59A4A]">{r.code}</strong> · {r.label}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] ${
+                          r.status === "disponible"
+                            ? "bg-emerald-950/60 text-emerald-300"
+                            : "bg-[#4A2C20]/60 text-[#E8D8B8]/50"
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Paliers débloqués */}
@@ -680,60 +833,106 @@ export default function CustomerLoyaltyPortal({
         </div>
       )}
 
-      {/* Paliers + Passer commande */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
-        <div className="lg:col-span-2 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-3">
+      {/* Switch Commander | Réserver table/salon */}
+      <div className="grid grid-cols-2 gap-2 bg-[#1a1614] p-1.5 rounded-2xl border border-[#4A2C20]/60">
+        <button
+          type="button"
+          onClick={() => setPortalTab("order")}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+            portalTab === "order" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4" /> Passer commande
+        </button>
+        <button
+          type="button"
+          onClick={() => setPortalTab("reserve")}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+            portalTab === "reserve" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+          }`}
+        >
+          <CalendarDays className="w-4 h-4" /> Réserver table / salon
+        </button>
+      </div>
+
+      {/* Réservation table ou salon depuis l'espace client */}
+      {portalTab === "reserve" && (
+        <form
+          onSubmit={handleClientReservation}
+          className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4"
+        >
           <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8] flex items-center gap-2">
-            <Award className="w-5 h-5 text-[#C59A4A]" /> Paliers de fidélité
+            <CalendarDays className="w-5 h-5 text-[#C59A4A]" /> Réserver une table ou un salon VIP
           </h3>
-          <div className="space-y-2.5">
-            {tiers.map((tier) => {
-              const pct = Math.min(100, Math.round((customer.points / tier.pointsRequired) * 100));
-              return (
-                <div key={tier.id} className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl p-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#E8D8B8]">{tier.title}</span>
-                    <span className="text-[#C59A4A] font-bold">{tier.pointsRequired} pts</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-[#1a1614] overflow-hidden">
-                    <div className="h-full bg-[#C59A4A] rounded-full" style={{ width: `${pct}%` }} />
-                  </div>
-                  <p className="text-[11px] text-[#E8D8B8]/50">{tier.options.join(" · ")}</p>
-                </div>
-              );
-            })}
-          </div>
-
-          {customer.rewardsClaimed.length > 0 && (
-            <div className="pt-3 border-t border-[#4A2C20]/50 space-y-2">
-              <p className="text-xs font-semibold text-[#C59A4A] flex items-center gap-1.5">
-                <Gift className="w-3.5 h-3.5" /> Mes cadeaux réclamés
-              </p>
-              {customer.rewardsClaimed.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex items-center justify-between text-xs bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-3 py-2"
-                >
-                  <span>
-                    <strong className="text-[#C59A4A]">{r.code}</strong> · {r.label}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] ${
-                      r.status === "disponible"
-                        ? "bg-emerald-950/60 text-emerald-300"
-                        : "bg-[#4A2C20]/60 text-[#E8D8B8]/50"
-                    }`}
-                  >
-                    {r.status}
-                  </span>
-                </div>
-              ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Date</label>
+              <input
+                type="date"
+                required
+                value={resDate}
+                onChange={(e) => setResDate(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
+              />
             </div>
-          )}
-        </div>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Heure souhaitée</label>
+              <input
+                type="time"
+                required
+                value={resTime}
+                onChange={(e) => setResTime(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Espace / Salon</label>
+              <select
+                value={resSpace}
+                onChange={(e) =>
+                  setResSpace(e.target.value as "terrasse" | "salle" | "vip" | "privatisation-vip")
+                }
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
+              >
+                <option value="salle">Salle Principale (max 20 pers.)</option>
+                <option value="terrasse">Terrasse (max 15 pers.)</option>
+                <option value="vip">Salon VIP Lounge (max 4 pers.)</option>
+                <option value="privatisation-vip">Privatisation VIP (2 pers.)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Nombre de convives</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                required
+                value={resGuests}
+                onChange={(e) => setResGuests(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
+              />
+            </div>
+          </div>
+          <textarea
+            rows={2}
+            placeholder="Demande spéciale (anniversaire, table calme...)"
+            value={resMessage}
+            onChange={(e) => setResMessage(e.target.value)}
+            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8]"
+          />
+          <button
+            type="submit"
+            disabled={resSubmitting}
+            className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-50"
+          >
+            {resSubmitting ? "Envoi…" : "Confirmer ma réservation"}
+          </button>
+        </form>
+      )}
 
-        {/* Formulaire complet de commande + Panier */}
-        <div className="lg:col-span-3 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4">
+      {/* Formulaire complet de commande directement visible */}
+      {portalTab === "order" && (
+        <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 sm:p-5 space-y-4">
           <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8] flex items-center gap-2">
             <ShoppingBag className="w-5 h-5 text-[#C59A4A]" /> Passer commande &amp; gagner des points
           </h3>
@@ -1098,7 +1297,7 @@ export default function CustomerLoyaltyPortal({
             </div>
           )}
         </div>
-      </div>
+      )}
 
       {/* ── POP-UP DIRECTIVES DE PAIEMENT ORANGE MONEY / MTN MOMO ── */}
       {paymentGuideOpen &&
@@ -1223,6 +1422,141 @@ export default function CustomerLoyaltyPortal({
             </div>
           </div>
         )}
+
+      {/* ── POP-UP PROCÉDURE IWOPAY (AUTO-RÉSEAU + NUMÉRO CLIENT) ── */}
+      {iwopayPopupOpen && paymentMethod === "IWOPAY" && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setIwopayPopupOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/50 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#C59A4A]">
+                Paiement instantané IWOPAY
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIwopayPopupOpen(false)}
+                aria-label="Fermer"
+                className="p-1.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-2xl p-3.5 text-center space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-[#E8D8B8]/60">
+                Montant total à payer
+              </p>
+              <p className="text-2xl font-bold text-[#C59A4A]">
+                {finalTotal.toLocaleString("fr-FR")} FCFA
+              </p>
+              <p className="text-xs text-[#E8D8B8]/75">
+                Numéro : <strong>+237 {(iwopayPhone || orderPhone) || "—"}</strong> · Réseau :{" "}
+                <strong className="text-emerald-400">
+                  {iwopayOperator === "om" ? "Orange Money" : "MTN Mobile Money"}
+                </strong>
+              </p>
+            </div>
+
+            <ol className="space-y-1.5 text-xs text-[#E8D8B8]/85 bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 list-decimal list-inside">
+              <li>Vérifiez ou saisissez le numéro Mobile Money à débiter (9 chiffres).</li>
+              <li>Cliquez sur <strong>Lancer le paiement IWOPAY</strong>.</li>
+              <li>Validez la demande Push USSD reçue sur ce téléphone avec le code PIN.</li>
+              <li>Fermez cette fenêtre et cliquez sur <strong>Valider ma commande</strong>.</li>
+            </ol>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex gap-2">
+                <span className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#C59A4A] font-semibold">
+                  +237
+                </span>
+                <input
+                  type="tel"
+                  maxLength={9}
+                  placeholder="Numéro payeur (9 chiffres)"
+                  value={iwopayPhone}
+                  onChange={(e) => {
+                    const d = e.target.value.replace(/\D/g, "").slice(0, 9);
+                    setIwopayPhone(d);
+                    if (d.length >= 3) setIwopayOperator(detectCameroonOperator(d));
+                  }}
+                  className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+              <select
+                value={iwopayOperator}
+                onChange={(e) => setIwopayOperator(e.target.value as "om" | "momo")}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8]"
+              >
+                <option value="om">Réseau : Orange Money (OM)</option>
+                <option value="momo">Réseau : MTN Mobile Money (MoMo)</option>
+              </select>
+              <button
+                type="button"
+                disabled={iwopayLoading || cart.length === 0}
+                onClick={() => void handleInitiateIwopay()}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-40"
+              >
+                {iwopayLoading ? "Lancement…" : "Lancer le paiement IWOPAY"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── ZOOM PLEIN ÉCRAN QR CODE FIDÉLITÉ VIP ── */}
+      {vipQrZoomed && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setVipQrZoomed(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-sm w-full bg-[#171310] border border-[#C59A4A]/60 rounded-3xl p-5 space-y-4 shadow-2xl text-center"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-left min-w-0">
+                <p className="text-sm font-bold text-[#C59A4A] flex items-center gap-1.5">
+                  <QrCode className="w-4 h-4" /> Carte Fidélité VIP
+                </p>
+                <p className="text-[11px] text-[#E8D8B8]/70 truncate">
+                  {customer.name}{customer.memberNumber ? ` · #${String(customer.memberNumber).padStart(4, "0")}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVipQrZoomed(false)}
+                aria-label="Fermer le QR Code VIP"
+                className="p-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20] text-[#E8D8B8] hover:text-[#C59A4A] transition-colors flex-shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-2xl p-4 inline-flex items-center justify-center mx-auto">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={qrUrlLarge}
+                alt="QR Code Fidélité VIP en grand"
+                width={260}
+                height={260}
+                className="rounded-xl w-64 h-64 sm:w-72 sm:h-72 object-contain"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs font-mono text-[#C59A4A]">{customer.qrCodeToken}</p>
+              <p className="text-[11px] text-[#E8D8B8]/60">
+                {customer.points} pts disponibles · À présenter en caisse
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── ZOOM PLEIN ÉCRAN QR CODE MARCHAND ── */}
       {qrZoomed && (
