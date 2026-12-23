@@ -13,8 +13,15 @@ import {
   MessageSquare,
   QrCode,
   ShieldCheck,
+  Camera,
+  Copy,
+  Check,
+  Search,
+  Link2,
+  X,
 } from "lucide-react";
-import type { LoyaltyOrder, OrderStatus } from "@/lib/crm-types";
+import QrScannerModal from "@/components/admin/QrScannerModal";
+import type { CustomerReward, LoyaltyOrder, OrderStatus } from "@/lib/crm-types";
 
 const STATUS_OPTIONS: OrderStatus[] = [
   "en_attente",
@@ -25,25 +32,67 @@ const STATUS_OPTIONS: OrderStatus[] = [
   "annulée",
 ];
 
+interface PublicCustomerSummary {
+  id: string;
+  memberNumber?: number;
+  name: string;
+  email: string;
+  phone: string;
+  qrCodeToken: string;
+  points: number;
+  totalPointsEarned?: number;
+  totalSpentFcfa: number;
+  rewardsClaimed: CustomerReward[];
+}
+
 export default function OrdersAdmin() {
   const [orders, setOrders] = useState<LoyaltyOrder[]>([]);
+  const [customers, setCustomers] = useState<PublicCustomerSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<"all" | OrderStatus>("all");
   const [replyByOrder, setReplyByOrder] = useState<Record<string, string>>({});
   const [proofPreview, setProofPreview] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Formulaire nouvelle commande manuelle par QR
   const [qrInput, setQrInput] = useState("");
   const [qrAmount, setQrAmount] = useState("");
   const [qrSummary, setQrSummary] = useState("");
   const [qrReceiptRef, setQrReceiptRef] = useState("");
   const [qrSubmitting, setQrSubmitting] = useState(false);
 
+  // Scanner caméra + fiche client instantanée
+  const [scannerMode, setScannerMode] = useState<
+    null | { kind: "lookup" } | { kind: "manual" } | { kind: "order"; orderId: string }
+  >(null);
+  const [lookupQuery, setLookupQuery] = useState("");
+  const [lookupCustomer, setLookupCustomer] = useState<PublicCustomerSummary | null>(null);
+  const [lookupOrdersCount, setLookupOrdersCount] = useState<number>(0);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [copiedInfo, setCopiedInfo] = useState(false);
+
+  // Rattachement 1-clic sur commande existante
+  const [attachOrderId, setAttachOrderId] = useState<string | null>(null);
+  const [attachInput, setAttachInput] = useState<string>("");
+  const [attachBusyId, setAttachBusyId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const showToast = useCallback((text: string, type: "ok" | "err" = "ok") => {
+    setToast({ text, type });
+    setTimeout(() => setToast(null), 5500);
+  }, []);
+
   const loadOrders = useCallback(async () => {
     try {
       const res = await fetch("/api/loyalty?scope=admin", { cache: "no-store" });
       if (!res.ok) return;
-      const json = (await res.json()) as { orders?: LoyaltyOrder[] };
+      const json = (await res.json()) as {
+        orders?: LoyaltyOrder[];
+        customers?: PublicCustomerSummary[];
+      };
       if (Array.isArray(json.orders)) setOrders(json.orders);
+      if (Array.isArray(json.customers)) setCustomers(json.customers);
+      setNowMs(Date.now());
     } catch {
       // ignore
     } finally {
@@ -55,10 +104,10 @@ export default function OrdersAdmin() {
     let active = true;
     fetch("/api/loyalty?scope=admin", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((json: { orders?: LoyaltyOrder[] } | null) => {
-        if (active && json && Array.isArray(json.orders)) {
-          setOrders(json.orders);
-        }
+      .then((json: { orders?: LoyaltyOrder[]; customers?: PublicCustomerSummary[] } | null) => {
+        if (!active || !json) return;
+        if (Array.isArray(json.orders)) setOrders(json.orders);
+        if (Array.isArray(json.customers)) setCustomers(json.customers);
       })
       .catch(() => {})
       .finally(() => {
@@ -72,6 +121,59 @@ export default function OrdersAdmin() {
       clearInterval(timer);
     };
   }, [loadOrders]);
+
+  const performLookup = useCallback(
+    async (rawQuery: string) => {
+      const q = rawQuery.trim();
+      if (!q) return;
+      setLookupLoading(true);
+      setCopiedInfo(false);
+      try {
+        const res = await fetch(`/api/loyalty?scope=lookup&q=${encodeURIComponent(q)}`, {
+          cache: "no-store",
+        });
+        const json = (await res.json()) as {
+          customer?: PublicCustomerSummary;
+          ordersCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !json.customer) {
+          setLookupCustomer(null);
+          showToast(json.error ?? "Client introuvable.", "err");
+          return;
+        }
+        setLookupCustomer(json.customer);
+        setLookupOrdersCount(json.ordersCount ?? 0);
+        setLookupQuery(json.customer.qrCodeToken);
+        setQrInput(json.customer.qrCodeToken);
+      } catch {
+        showToast("Erreur réseau lors de la recherche client.", "err");
+      } finally {
+        setLookupLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleCopyCustomerInfo = async () => {
+    if (!lookupCustomer) return;
+    const info = [
+      `Client : ${lookupCustomer.name}${lookupCustomer.memberNumber ? ` (#${String(lookupCustomer.memberNumber).padStart(4, "0")})` : ""}`,
+      `Token QR : ${lookupCustomer.qrCodeToken}`,
+      `Tél : ${lookupCustomer.phone}`,
+      `Email : ${lookupCustomer.email}`,
+      `Points disponibles : ${lookupCustomer.points} pts`,
+      `Total collecté : ${lookupCustomer.totalPointsEarned ?? lookupCustomer.points} pts`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(info);
+      setCopiedInfo(true);
+      setTimeout(() => setCopiedInfo(false), 2500);
+      showToast("Informations client copiées !", "ok");
+    } catch {
+      showToast("Impossible de copier automatiquement.", "err");
+    }
+  };
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
     if (status === "payée") {
@@ -87,32 +189,16 @@ export default function OrdersAdmin() {
     });
     const json = (await res.json()) as { orders?: LoyaltyOrder[]; error?: string };
     if (!res.ok) {
-      setToast(json.error ?? "Erreur mise à jour statut");
+      showToast(json.error ?? "Erreur mise à jour statut", "err");
       return;
     }
     if (json.orders) setOrders(json.orders);
-    setToast(
+    showToast(
       status === "payée"
         ? "Commande marquée payée — points fidélité crédités au client !"
         : `Statut mis à jour : ${status}`,
+      "ok",
     );
-    setTimeout(() => setToast(null), 4000);
-  };
-
-  const handleSendNote = async (e: FormEvent, orderId: string) => {
-    e.preventDefault();
-    const text = (replyByOrder[orderId] ?? "").trim();
-    if (!text) return;
-    const res = await fetch("/api/loyalty", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "add_order_support_note", orderId, text }),
-    });
-    const json = (await res.json()) as { orders?: LoyaltyOrder[] };
-    if (res.ok && json.orders) {
-      setOrders(json.orders);
-      setReplyByOrder((prev) => ({ ...prev, [orderId]: "" }));
-    }
   };
 
   const handleManualQrAttach = async (e: FormEvent) => {
@@ -142,7 +228,7 @@ export default function OrdersAdmin() {
         error?: string;
       };
       if (!res.ok) {
-        setToast(json.error ?? "Impossible de rattacher le ticket.");
+        showToast(json.error ?? "Impossible de rattacher le ticket.", "err");
         return;
       }
       if (json.orders) setOrders(json.orders);
@@ -150,12 +236,97 @@ export default function OrdersAdmin() {
       setQrAmount("");
       setQrSummary("");
       setQrReceiptRef("");
-      setToast(
+      showToast(
         `Ticket rattaché à ${json.order?.customerName ?? "client"} (+${json.order?.pointsEarned ?? 0} pts crédités, vérifié).`,
+        "ok",
       );
-      setTimeout(() => setToast(null), 5000);
+      if (lookupCustomer) {
+        void performLookup(lookupCustomer.qrCodeToken);
+      }
     } finally {
       setQrSubmitting(false);
+    }
+  };
+
+  const handleAttachCardToOrder = async (order: LoyaltyOrder, rawQrOrPhone: string) => {
+    const target = rawQrOrPhone.trim();
+    if (!target) {
+      showToast("Sélectionnez ou scannez un client.", "err");
+      return;
+    }
+    const ok = window.confirm(
+      `Double check : rattacher la carte "${target}" à la commande ${order.amountFcfa.toLocaleString("fr-FR")} FCFA (${order.itemsSummary}) ?`,
+    );
+    if (!ok) return;
+
+    setAttachBusyId(order.id);
+    try {
+      const res = await fetch("/api/loyalty", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "attach_card_to_order",
+          orderId: order.id,
+          qrInput: target,
+        }),
+      });
+      const json = (await res.json()) as {
+        orders?: LoyaltyOrder[];
+        customers?: PublicCustomerSummary[];
+        customer?: PublicCustomerSummary;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(json.error ?? "Rattachement impossible.", "err");
+        return;
+      }
+      if (json.orders) setOrders(json.orders);
+      if (json.customers) setCustomers(json.customers);
+      if (json.customer && lookupCustomer?.id === json.customer.id) {
+        setLookupCustomer(json.customer);
+      }
+      setAttachOrderId(null);
+      setAttachInput("");
+      showToast(json.message ?? "Carte rattachée avec succès !", "ok");
+    } finally {
+      setAttachBusyId(null);
+    }
+  };
+
+  const handleSendNote = async (e: FormEvent, orderId: string) => {
+    e.preventDefault();
+    const text = (replyByOrder[orderId] ?? "").trim();
+    if (!text) return;
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add_order_support_note", orderId, text }),
+    });
+    const json = (await res.json()) as { orders?: LoyaltyOrder[] };
+    if (res.ok && json.orders) {
+      setOrders(json.orders);
+      setReplyByOrder((prev) => ({ ...prev, [orderId]: "" }));
+    }
+  };
+
+  const handleQrDecoded = (decoded: string) => {
+    const mode = scannerMode;
+    setScannerMode(null);
+    if (!mode) return;
+    if (mode.kind === "lookup") {
+      setLookupQuery(decoded);
+      void performLookup(decoded);
+    } else if (mode.kind === "manual") {
+      setQrInput(decoded);
+      void performLookup(decoded);
+    } else if (mode.kind === "order") {
+      const order = orders.find((o) => o.id === mode.orderId);
+      setAttachOrderId(mode.orderId);
+      setAttachInput(decoded);
+      if (order) {
+        void handleAttachCardToOrder(order, decoded);
+      }
     }
   };
 
@@ -168,18 +339,164 @@ export default function OrdersAdmin() {
   return (
     <div className="space-y-5">
       {toast && (
-        <div className="bg-emerald-950/50 border border-emerald-700/50 text-emerald-300 rounded-2xl px-4 py-3 text-sm">
-          {toast}
+        <div
+          className={`rounded-2xl px-4 py-3 text-sm border flex items-center justify-between gap-2 ${
+            toast.type === "err"
+              ? "bg-red-950/60 border-red-700/60 text-red-200"
+              : "bg-emerald-950/50 border-emerald-700/50 text-emerald-300"
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button type="button" onClick={() => setToast(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {/* Rattachement manuel par QR Code VIP / téléphone (Double Check) */}
+      {/* ── BLOC 1 : SCANNER CAMÉRA QR + CONSULTATION INSTANTANÉE DES POINTS ── */}
+      <div className="bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[#C59A4A] text-xs font-bold uppercase tracking-wider">
+            <Search className="w-4 h-4" /> Consulter les points &amp; Scanner la carte QR client
+          </div>
+          <button
+            type="button"
+            onClick={() => setScannerMode({ kind: "lookup" })}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] text-xs font-bold hover:opacity-90"
+          >
+            <Camera className="w-4 h-4" /> Scanner QR (Caméra)
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void performLookup(lookupQuery);
+          }}
+          className="flex flex-col sm:flex-row gap-2"
+        >
+          <input
+            type="text"
+            placeholder="Coller token QR (LC-VIP-...), JSON du QR, email ou téléphone..."
+            value={lookupQuery}
+            onChange={(e) => setLookupQuery(e.target.value)}
+            className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <button
+            type="submit"
+            disabled={lookupLoading || !lookupQuery.trim()}
+            className="px-4 py-2 rounded-xl bg-[#4A2C20]/70 border border-[#C59A4A]/35 text-xs font-semibold text-[#C59A4A] hover:bg-[#4A2C20] disabled:opacity-40"
+          >
+            {lookupLoading ? "Recherche…" : "Consulter points"}
+          </button>
+        </form>
+
+        {/* Fiche instantanée du client scanné */}
+        {lookupCustomer && (
+          <div className="bg-[#0F0D0A] border border-[#C59A4A]/45 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-base font-bold text-[#E8D8B8]">
+                  {lookupCustomer.name}{" "}
+                  {lookupCustomer.memberNumber
+                    ? `· #${String(lookupCustomer.memberNumber).padStart(4, "0")}`
+                    : ""}
+                </p>
+                <p className="text-xs text-[#E8D8B8]/60">
+                  {lookupCustomer.phone} · {lookupCustomer.email}
+                </p>
+                <p className="text-[11px] font-mono text-[#C59A4A] mt-0.5">
+                  Token : {lookupCustomer.qrCodeToken}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="bg-[#1a1614] border border-[#C59A4A]/35 rounded-xl px-3 py-1.5 text-center">
+                  <p className="text-[9px] text-[#E8D8B8]/50">Dispo</p>
+                  <p className="text-sm font-bold text-[#C59A4A]">{lookupCustomer.points} pts</p>
+                </div>
+                <div className="bg-[#1a1614] border border-emerald-700/40 rounded-xl px-3 py-1.5 text-center">
+                  <p className="text-[9px] text-[#E8D8B8]/50">Collectés</p>
+                  <p className="text-sm font-bold text-emerald-400">
+                    {lookupCustomer.totalPointsEarned ?? lookupCustomer.points} pts
+                  </p>
+                </div>
+                <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-xl px-3 py-1.5 text-center">
+                  <p className="text-[9px] text-[#E8D8B8]/50">Commandes</p>
+                  <p className="text-sm font-bold text-[#E8D8B8]">{lookupOrdersCount}</p>
+                </div>
+              </div>
+            </div>
+
+            {lookupCustomer.rewardsClaimed.filter((r) => r.status === "disponible").length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <span className="text-[#E8D8B8]/60">Cadeaux dispo :</span>
+                {lookupCustomer.rewardsClaimed
+                  .filter((r) => r.status === "disponible")
+                  .map((r) => (
+                    <span
+                      key={r.id}
+                      className="px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 font-mono"
+                    >
+                      {r.code} ({r.label})
+                    </span>
+                  ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleCopyCustomerInfo()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#4A2C20]/60 border border-[#C59A4A]/35 text-xs font-semibold text-[#E8D8B8] hover:bg-[#4A2C20]"
+              >
+                {copiedInfo ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" /> Copié !
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-[#C59A4A]" /> Copier les infos
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQrInput(lookupCustomer.qrCodeToken);
+                  showToast("Token pré-rempli dans la nouvelle commande manuelle.", "ok");
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/40 text-xs font-semibold text-[#C59A4A] hover:bg-[#C59A4A]/30"
+              >
+                <QrCode className="w-3.5 h-3.5" /> Pré-remplir nouvelle commande
+              </button>
+              <button
+                type="button"
+                onClick={() => setLookupCustomer(null)}
+                className="ml-auto text-xs text-[#E8D8B8]/40 hover:text-[#E8D8B8]"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── BLOC 2 : NOUVELLE COMMANDE MANUELLE / TICKET SANS CARTE ── */}
       <form
         onSubmit={(e) => void handleManualQrAttach(e)}
         className="bg-[#1a1614] border border-[#C59A4A]/35 rounded-2xl p-4 space-y-3"
       >
-        <div className="flex items-center gap-2 text-[#C59A4A] text-xs font-bold uppercase tracking-wider">
-          <QrCode className="w-4 h-4" /> Rattachement QR Fidélité (Double Check anti-fraude)
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[#C59A4A] text-xs font-bold uppercase tracking-wider">
+            <QrCode className="w-4 h-4" /> Nouvelle commande manuelle / Ticket caisse (Double Check)
+          </div>
+          <button
+            type="button"
+            onClick={() => setScannerMode({ kind: "manual" })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F0D0A] border border-[#C59A4A]/40 text-xs text-[#C59A4A] hover:bg-[#C59A4A]/15"
+          >
+            <Camera className="w-3.5 h-3.5" /> Scanner
+          </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           <input
@@ -225,6 +542,7 @@ export default function OrdersAdmin() {
         </button>
       </form>
 
+      {/* Filtres de statut */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {(["all", ...STATUS_OPTIONS] as const).map((st) => (
@@ -258,141 +576,248 @@ export default function OrdersAdmin() {
         </div>
       ) : (
         <div className="space-y-4">
-          {filtered.map((o) => (
-            <div
-              key={o.id}
-              className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ShoppingBag className="w-4 h-4 text-[#C59A4A]" />
-                    <h3 className="text-base font-bold text-[#E8D8B8]">
-                      {o.customerFirstName || o.customerLastName
-                        ? `${o.customerFirstName ?? ""} ${o.customerLastName ?? ""}`.trim()
-                        : o.customerName}
-                    </h3>
-                    <span className="text-xs text-[#C59A4A] font-semibold">
-                      {o.amountFcfa.toLocaleString("fr-FR")} FCFA (+{o.pointsEarned} pts)
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-[#E8D8B8]/65">
-                    {o.customerPhone && (
-                      <span className="inline-flex items-center gap-1">
-                        <Phone className="w-3 h-3 text-[#C59A4A]" /> {o.customerPhone}
+          {filtered.map((o) => {
+            const alreadyLinked = Boolean(o.pointsCreditedAt || o.attachedManually);
+            const ageHours = (nowMs - Date.parse(o.paidAt ?? o.createdAt)) / (1000 * 60 * 60);
+            const expired = !Number.isNaN(ageHours) && ageHours > 48;
+
+            return (
+              <div
+                key={o.id}
+                className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-[#C59A4A]" />
+                      <h3 className="text-base font-bold text-[#E8D8B8]">
+                        {o.customerFirstName || o.customerLastName
+                          ? `${o.customerFirstName ?? ""} ${o.customerLastName ?? ""}`.trim()
+                          : o.customerName}
+                      </h3>
+                      <span className="text-xs text-[#C59A4A] font-semibold">
+                        {o.amountFcfa.toLocaleString("fr-FR")} FCFA (+{o.pointsEarned} pts)
                       </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#E8D8B8]/65">
+                      {o.customerPhone && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="w-3 h-3 text-[#C59A4A]" /> {o.customerPhone}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <Truck className="w-3 h-3 text-[#C59A4A]" /> {o.deliveryMode ?? "Sur place"}
+                        {o.deliveryAddress ? ` — ${o.deliveryAddress}` : ""}
+                        {o.deliveryLandmark ? ` (Repère: ${o.deliveryLandmark})` : ""}
+                        {o.deliveryRecipientPhone ? ` · Dest: ${o.deliveryRecipientPhone}` : ""}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <CreditCard className="w-3 h-3 text-[#C59A4A]" />{" "}
+                        {o.paymentMethod ?? "Espèces en caisse"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Option 1 : Bouton 1-clic Rattacher carte QR */}
+                    {alreadyLinked ? (
+                      <span className="text-[11px] px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5" /> Points rattachés
+                      </span>
+                    ) : o.status === "annulée" ? null : expired ? (
+                      <span className="text-[11px] px-2.5 py-1.5 rounded-xl bg-amber-950/40 border border-amber-700/40 text-amber-300">
+                        Hors délai (&gt;48h)
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={attachBusyId === o.id}
+                        onClick={() => {
+                          if (lookupCustomer) {
+                            void handleAttachCardToOrder(o, lookupCustomer.qrCodeToken);
+                          } else {
+                            setAttachOrderId(attachOrderId === o.id ? null : o.id);
+                            setAttachInput("");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/45 text-xs font-semibold text-[#C59A4A] hover:bg-[#C59A4A] hover:text-[#171310] transition-colors disabled:opacity-50"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {lookupCustomer
+                          ? `Rattacher à ${lookupCustomer.name}`
+                          : "Rattacher carte QR"}
+                      </button>
                     )}
-                    <span className="inline-flex items-center gap-1">
-                      <Truck className="w-3 h-3 text-[#C59A4A]" /> {o.deliveryMode ?? "Sur place"}
-                      {o.deliveryAddress ? ` — ${o.deliveryAddress}` : ""}
-                      {o.deliveryLandmark ? ` (Repère: ${o.deliveryLandmark})` : ""}
-                      {o.deliveryRecipientPhone ? ` · Dest: ${o.deliveryRecipientPhone}` : ""}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <CreditCard className="w-3 h-3 text-[#C59A4A]" />{" "}
-                      {o.paymentMethod ?? "Espèces en caisse"}
-                    </span>
+
+                    <select
+                      value={o.status}
+                      onChange={(e) => void handleStatusChange(o.id, e.target.value as OrderStatus)}
+                      className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl px-3 py-2 text-xs font-semibold text-[#C59A4A] outline-none"
+                    >
+                      {STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>
+                          Statut : {st}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
-                <select
-                  value={o.status}
-                  onChange={(e) => void handleStatusChange(o.id, e.target.value as OrderStatus)}
-                  className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl px-3 py-2 text-xs font-semibold text-[#C59A4A] outline-none"
-                >
-                  {STATUS_OPTIONS.map((st) => (
-                    <option key={st} value={st}>
-                      Statut : {st}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Panier / Détails */}
-              <div className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl p-3 space-y-1.5 text-xs">
-                <p className="text-[#E8D8B8] font-medium">{o.itemsSummary}</p>
-                {o.extraNotes && (
-                  <p className="text-[#E8D8B8]/60">Note client : {o.extraNotes}</p>
-                )}
-                {o.rewardCodeUsed && (
-                  <p className="text-[#C59A4A]">Code cadeau utilisé : {o.rewardCodeUsed}</p>
-                )}
-                {o.promoCode && (
-                  <p className="text-[#C59A4A]">Code promo : {o.promoCode}</p>
-                )}
-                {o.verifiedBy && (
-                  <p className="text-emerald-300 inline-flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Vérifié par {o.verifiedBy}
-                    {o.receiptRef ? ` · Ticket ${o.receiptRef}` : ""}
-                    {o.attachedManually ? " (rattachement manuel QR)" : ""}
-                  </p>
-                )}
-                {o.iwopayOrderNumber && (
-                  <p className="text-emerald-300 inline-flex items-center gap-1">
-                    <Hash className="w-3 h-3" /> N° IWOPAY : {o.iwopayOrderNumber}
-                  </p>
-                )}
-                {o.paymentProofUrl && (
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setProofPreview(o.paymentProofUrl!)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#C59A4A]/15 text-[#C59A4A] border border-[#C59A4A]/30 hover:bg-[#C59A4A]/25"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" /> Voir la capture de paiement
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Soutien / Réponse directe sous la commande */}
-              <div className="pt-2 border-t border-[#4A2C20]/40 space-y-2">
-                <p className="text-[11px] text-[#E8D8B8]/50 flex items-center gap-1">
-                  <MessageSquare className="w-3 h-3 text-[#C59A4A]" /> Échanges &amp; soutien client
-                </p>
-                {o.supportNotes && o.supportNotes.length > 0 && (
-                  <div className="space-y-1.5">
-                    {o.supportNotes.map((n) => (
-                      <div
-                        key={n.id}
-                        className="bg-[#0F0D0A]/80 border border-[#4A2C20]/40 rounded-lg px-3 py-1.5 text-xs flex items-center justify-between gap-2"
+                {/* Panneau de sélection rapide pour rattacher une carte à cette commande */}
+                {attachOrderId === o.id && !alreadyLinked && (
+                  <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#C59A4A] font-semibold">
+                        Sélectionner ou scanner la carte fidélité à rattacher
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachOrderId(null)}
+                        className="text-[#E8D8B8]/50 hover:text-[#E8D8B8]"
                       >
-                        <span>
-                          <strong className="text-[#C59A4A]">{n.author}</strong> ({n.role}) :{" "}
-                          <span className="text-[#E8D8B8]/85">{n.text}</span>
-                        </span>
-                        <span className="text-[10px] text-[#E8D8B8]/35">
-                          {new Date(n.createdAt).toLocaleTimeString("fr-FR", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
-                      </div>
-                    ))}
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) setAttachInput(e.target.value);
+                        }}
+                        className="bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8]"
+                      >
+                        <option value="">Choisir un client…</option>
+                        {customers.map((c) => (
+                          <option key={c.id} value={c.qrCodeToken}>
+                            {c.name} ({c.phone}) — {c.points} pts
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Token QR ou téléphone"
+                        value={attachInput}
+                        onChange={(e) => setAttachInput(e.target.value)}
+                        className="flex-1 bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setScannerMode({ kind: "order", orderId: o.id })}
+                        className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#4A2C20]/60 border border-[#C59A4A]/35 text-xs text-[#C59A4A]"
+                      >
+                        <Camera className="w-3.5 h-3.5" /> Caméra
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!attachInput.trim() || attachBusyId === o.id}
+                        onClick={() => void handleAttachCardToOrder(o, attachInput)}
+                        className="px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold disabled:opacity-40"
+                      >
+                        Valider 1-clic
+                      </button>
+                    </div>
                   </div>
                 )}
-                <form onSubmit={(e) => void handleSendNote(e, o.id)} className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Répondre ou apporter du soutien au client sous sa commande..."
-                    value={replyByOrder[o.id] ?? ""}
-                    onChange={(e) =>
-                      setReplyByOrder((prev) => ({ ...prev, [o.id]: e.target.value }))
-                    }
-                    className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
-                  >
-                    <Send className="w-3.5 h-3.5" /> Envoyer
-                  </button>
-                </form>
+
+                {/* Panier / Détails */}
+                <div className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl p-3 space-y-1.5 text-xs">
+                  <p className="text-[#E8D8B8] font-medium">{o.itemsSummary}</p>
+                  {o.extraNotes && (
+                    <p className="text-[#E8D8B8]/60">Note client : {o.extraNotes}</p>
+                  )}
+                  {o.rewardCodeUsed && (
+                    <p className="text-[#C59A4A]">Code cadeau utilisé : {o.rewardCodeUsed}</p>
+                  )}
+                  {o.promoCode && (
+                    <p className="text-[#C59A4A]">Code promo : {o.promoCode}</p>
+                  )}
+                  {o.verifiedBy && (
+                    <p className="text-emerald-300 inline-flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Vérifié par {o.verifiedBy}
+                      {o.receiptRef ? ` · Ticket ${o.receiptRef}` : ""}
+                      {o.attachedManually ? " (rattachement manuel QR)" : ""}
+                    </p>
+                  )}
+                  {o.iwopayOrderNumber && (
+                    <p className="text-emerald-300 inline-flex items-center gap-1">
+                      <Hash className="w-3 h-3" /> N° IWOPAY : {o.iwopayOrderNumber}
+                    </p>
+                  )}
+                  {o.paymentProofUrl && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setProofPreview(o.paymentProofUrl!)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#C59A4A]/15 text-[#C59A4A] border border-[#C59A4A]/30 hover:bg-[#C59A4A]/25"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" /> Voir la capture de paiement
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Soutien / Réponse directe sous la commande */}
+                <div className="pt-2 border-t border-[#4A2C20]/40 space-y-2">
+                  <p className="text-[11px] text-[#E8D8B8]/50 flex items-center gap-1">
+                    <MessageSquare className="w-3 h-3 text-[#C59A4A]" /> Échanges &amp; soutien client
+                  </p>
+                  {o.supportNotes && o.supportNotes.length > 0 && (
+                    <div className="space-y-1.5">
+                      {o.supportNotes.map((n) => (
+                        <div
+                          key={n.id}
+                          className="bg-[#0F0D0A]/80 border border-[#4A2C20]/40 rounded-lg px-3 py-1.5 text-xs flex items-center justify-between gap-2"
+                        >
+                          <span>
+                            <strong className="text-[#C59A4A]">{n.author}</strong> ({n.role}) :{" "}
+                            <span className="text-[#E8D8B8]/85">{n.text}</span>
+                          </span>
+                          <span className="text-[10px] text-[#E8D8B8]/35">
+                            {new Date(n.createdAt).toLocaleTimeString("fr-FR", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <form onSubmit={(e) => void handleSendNote(e, o.id)} className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Répondre ou apporter du soutien au client sous sa commande..."
+                      value={replyByOrder[o.id] ?? ""}
+                      onChange={(e) =>
+                        setReplyByOrder((prev) => ({ ...prev, [o.id]: e.target.value }))
+                      }
+                      className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+                    >
+                      <Send className="w-3.5 h-3.5" /> Envoyer
+                    </button>
+                  </form>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {/* Scanner QR Caméra Modal */}
+      {scannerMode && (
+        <QrScannerModal
+          title={
+            scannerMode.kind === "order"
+              ? "Scanner la carte QR à rattacher"
+              : "Scanner la carte QR Fidélité"
+          }
+          onScan={handleQrDecoded}
+          onClose={() => setScannerMode(null)}
+        />
       )}
 
       {/* Modal aperçu capture paiement */}
@@ -404,7 +829,11 @@ export default function OrdersAdmin() {
           <div className="bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-4 max-w-lg w-full space-y-3">
             <p className="text-xs text-[#C59A4A] font-semibold">Capture de paiement client</p>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={proofPreview} alt="Capture paiement" className="w-full rounded-xl max-h-[70vh] object-contain" />
+            <img
+              src={proofPreview}
+              alt="Capture paiement"
+              className="w-full rounded-xl max-h-[70vh] object-contain"
+            />
           </div>
         </div>
       )}

@@ -118,6 +118,36 @@ const markPaidSchema = z.object({
   orderId: z.string().trim().min(1),
 });
 
+function extractQrLookupToken(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as { token?: string; phone?: string };
+      if (typeof obj.token === "string" && obj.token.trim()) return obj.token.trim();
+      if (typeof obj.phone === "string" && obj.phone.trim()) return obj.phone.trim();
+    } catch {
+      // keep raw
+    }
+  }
+  return trimmed;
+}
+
+function findCustomerByQrOrPhone(customers: CustomerAccount[], rawInput: string): CustomerAccount | undefined {
+  const q = extractQrLookupToken(rawInput);
+  if (!q) return undefined;
+  const qLower = q.toLowerCase();
+  const qDigits = q.replace(/\D/g, "");
+  return customers.find(
+    (c) =>
+      c.qrCodeToken.toLowerCase() === qLower ||
+      c.email.toLowerCase() === qLower ||
+      (c.uuid && c.uuid.toLowerCase() === qLower) ||
+      (qDigits.length >= 8 && c.phone.replace(/\D/g, "").endsWith(qDigits.slice(-9))),
+  );
+}
+
+const ATTACH_DEADLINE_HOURS = 48;
+
 export async function GET(request: NextRequest) {
   try {
     const scope = request.nextUrl.searchParams.get("scope");
@@ -131,6 +161,27 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         orders: data.loyaltyOrders,
         customers: data.customers.map(sanitizeCustomer),
+      });
+    }
+
+    if (scope === "lookup") {
+      const staffSession = await getSession();
+      if (!staffSession) {
+        return NextResponse.json({ error: "Accès staff requis" }, { status: 403 });
+      }
+      const q = request.nextUrl.searchParams.get("q") ?? "";
+      const found = findCustomerByQrOrPhone(data.customers, q);
+      if (!found) {
+        return NextResponse.json(
+          { error: "Aucun client trouvé pour ce QR Code, email ou numéro." },
+          { status: 404 },
+        );
+      }
+      const customerOrders = data.loyaltyOrders.filter((o) => o.customerId === found.id);
+      return NextResponse.json({
+        customer: sanitizeCustomer(found),
+        ordersCount: customerOrders.length,
+        recentOrders: customerOrders.slice(0, 5),
       });
     }
 
@@ -688,6 +739,119 @@ export async function POST(request: NextRequest) {
       customers: nextCustomers,
     });
     return NextResponse.json({ order: newOrder, orders: updated.loyaltyOrders }, { status: 201 });
+  }
+
+  if (action === "attach_card_to_order") {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: "Accès staff requis" }, { status: 403 });
+
+    const attachSchema = z.object({
+      orderId: z.string().trim().min(1, "ID commande requis"),
+      qrInput: z.string().trim().min(3, "QR Code ou téléphone requis"),
+    });
+    const parsed = attachSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+
+    const order = crm.loyaltyOrders.find((o) => o.id === parsed.data.orderId);
+    if (!order) {
+      return NextResponse.json({ error: "Commande introuvable." }, { status: 404 });
+    }
+    if (order.status === "annulée") {
+      return NextResponse.json(
+        { error: "Impossible de rattacher une carte de fidélité à une commande annulée." },
+        { status: 400 },
+      );
+    }
+
+    // Anti-doublon : si les points ont déjà été crédités ou si une carte est déjà rattachée
+    if (order.pointsCreditedAt || order.attachedManually) {
+      return NextResponse.json(
+        {
+          error:
+            "Cette commande possède déjà une carte de fidélité rattachée — les points ne peuvent pas être doublés.",
+        },
+        { status: 409 },
+      );
+    }
+
+    // Vérification du délai maximum de rattachement (48h)
+    const refTimeMs = Date.parse(order.paidAt ?? order.createdAt);
+    if (!Number.isNaN(refTimeMs)) {
+      const hoursElapsed = (Date.now() - refTimeMs) / (1000 * 60 * 60);
+      if (hoursElapsed > ATTACH_DEADLINE_HOURS) {
+        return NextResponse.json(
+          {
+            error: `Hors délai : cette commande date de plus de ${ATTACH_DEADLINE_HOURS}h. Elle ne peut plus recevoir de points de fidélité.`,
+          },
+          { status: 400 },
+        );
+      }
+    }
+
+    const customer = findCustomerByQrOrPhone(crm.customers, parsed.data.qrInput);
+    if (!customer) {
+      return NextResponse.json(
+        { error: "Client introuvable pour ce QR Code ou téléphone." },
+        { status: 404 },
+      );
+    }
+
+    const now = new Date().toISOString();
+    const shouldCreditNow = order.status === "payée" && !order.pointsCreditedAt;
+    const pointsToCredit =
+      order.pointsEarned > 0 ? order.pointsEarned : Math.max(1, Math.floor(order.amountFcfa / 1000));
+
+    const nextOrders = crm.loyaltyOrders.map((o) =>
+      o.id === order.id
+        ? {
+            ...o,
+            customerId: customer.id,
+            customerName: customer.name,
+            customerPhone: o.customerPhone ?? customer.phone,
+            pointsEarned: pointsToCredit,
+            attachedManually: true,
+            verifiedBy: session.name,
+            verifiedAt: now,
+            pointsCreditedAt: shouldCreditNow ? now : o.pointsCreditedAt,
+          }
+        : o,
+    );
+
+    const nextCustomers = shouldCreditNow
+      ? crm.customers.map((c) =>
+          c.id === customer.id
+            ? {
+                ...c,
+                points: c.points + pointsToCredit,
+                totalPointsEarned: (c.totalPointsEarned ?? c.points) + pointsToCredit,
+                totalSpentFcfa: c.totalSpentFcfa + order.amountFcfa,
+              }
+            : c,
+        )
+      : crm.customers;
+
+    const updated = await saveCrmData({
+      ...crm,
+      loyaltyOrders: nextOrders,
+      customers: nextCustomers,
+    });
+
+    const updatedCustomer = updated.customers.find((c) => c.id === customer.id);
+    return NextResponse.json({
+      orders: updated.loyaltyOrders,
+      customers: updated.customers.map(sanitizeCustomer),
+      customer: updatedCustomer ? sanitizeCustomer(updatedCustomer) : undefined,
+      creditedNow: shouldCreditNow,
+      pointsCredited: shouldCreditNow ? pointsToCredit : 0,
+      message: shouldCreditNow
+        ? `Carte de ${customer.name} rattachée ! +${pointsToCredit} pts crédités (solde : ${updatedCustomer?.points ?? 0} pts).`
+        : `Carte de ${customer.name} rattachée ! Les +${pointsToCredit} pts seront crédités dès validation du paiement.`,
+    });
   }
 
   return NextResponse.json({ error: "Action inconnue" }, { status: 400 });
