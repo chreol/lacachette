@@ -9,6 +9,7 @@ import { escapeHtml, sendEmail } from "@/lib/email";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import {
   LOYALTY_TIERS,
+  formatMemberNumber,
   type CustomerAccount,
   type CustomerReward,
   type LoyaltyOrder,
@@ -44,8 +45,10 @@ async function getCustomerIdFromCookie(): Promise<string | null> {
 }
 
 function sanitizeCustomer(c: CustomerAccount) {
-  const { passwordHash: _, ...rest } = c;
-  void _;
+  const { passwordHash: _p, resetOtpHash: _h, resetOtpExpiresAt: _e, ...rest } = c;
+  void _p;
+  void _h;
+  void _e;
   return rest;
 }
 
@@ -55,6 +58,7 @@ const registerSchema = z.object({
   email: z.string().trim().email("Email invalide"),
   phone: z.string().trim().min(6, "Téléphone requis").max(30),
   password: z.string().min(6, "Mot de passe : 6 caractères minimum").max(100),
+  referralCode: z.string().trim().max(80).optional().default(""),
 });
 
 const loginSchema = z.object({
@@ -147,6 +151,51 @@ function findCustomerByQrOrPhone(customers: CustomerAccount[], rawInput: string)
 }
 
 const ATTACH_DEADLINE_HOURS = 48;
+const REFERRAL_BONUS_POINTS = 10;
+
+function applyCustomerPointsAndReferralBonus(
+  customers: CustomerAccount[],
+  customerId: string,
+  pointsToAdd: number,
+  amountFcfa: number,
+  rewardCodeUsed: string | undefined,
+  now: string,
+): CustomerAccount[] {
+  const buyer = customers.find((c) => c.id === customerId);
+  const referrerId =
+    buyer && buyer.referredByCustomerId && !buyer.referralRewarded
+      ? buyer.referredByCustomerId
+      : null;
+
+  return customers.map((c) => {
+    if (c.id === customerId) {
+      const nextRewards = rewardCodeUsed
+        ? c.rewardsClaimed.map((r) =>
+            r.code === rewardCodeUsed && r.status === "disponible"
+              ? { ...r, status: "utilisé" as const, usedAt: now }
+              : r,
+          )
+        : c.rewardsClaimed;
+      return {
+        ...c,
+        points: c.points + pointsToAdd,
+        totalPointsEarned: (c.totalPointsEarned ?? c.points) + pointsToAdd,
+        totalSpentFcfa: c.totalSpentFcfa + amountFcfa,
+        rewardsClaimed: nextRewards,
+        referralRewarded: referrerId ? true : c.referralRewarded,
+      };
+    }
+    if (referrerId && c.id === referrerId) {
+      return {
+        ...c,
+        points: c.points + REFERRAL_BONUS_POINTS,
+        totalPointsEarned: (c.totalPointsEarned ?? c.points) + REFERRAL_BONUS_POINTS,
+        referralPointsEarned: (c.referralPointsEarned ?? 0) + REFERRAL_BONUS_POINTS,
+      };
+    }
+    return c;
+  });
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -242,7 +291,11 @@ export async function POST(request: NextRequest) {
       0,
     );
     const memberNumber = maxNum + 1;
-    const formattedNum = String(memberNumber).padStart(4, "0");
+    const formattedNum = formatMemberNumber(memberNumber).slice(1); // 011020260001, 011020260002...
+
+    // Parrainage optionnel
+    const rawRef = (parsed.data.referralCode || "").trim();
+    const referrer = rawRef ? findCustomerByQrOrPhone(crm.customers, rawRef) : undefined;
 
     const newCustomer: CustomerAccount = {
       id,
@@ -258,10 +311,25 @@ export async function POST(request: NextRequest) {
       totalSpentFcfa: 0,
       createdAt: new Date().toISOString(),
       rewardsClaimed: [],
+      referredByCode: referrer ? referrer.qrCodeToken : undefined,
+      referredByCustomerId: referrer ? referrer.id : undefined,
+      referralRewarded: false,
+      referralPointsEarned: 0,
+      referralsCount: 0,
     };
+
+    const nextCustomers = referrer
+      ? [
+          newCustomer,
+          ...crm.customers.map((c) =>
+            c.id === referrer.id ? { ...c, referralsCount: (c.referralsCount ?? 0) + 1 } : c,
+          ),
+        ]
+      : [newCustomer, ...crm.customers];
+
     await saveCrmData({
       ...crm,
-      customers: [newCustomer, ...crm.customers],
+      customers: nextCustomers,
     });
 
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
@@ -308,7 +376,8 @@ export async function POST(request: NextRequest) {
         `👤 <b>Nom :</b> ${escapeTelegramHtml(newCustomer.name)}\n` +
         `📱 <b>Tél :</b> ${escapeTelegramHtml(newCustomer.phone)}\n` +
         `📧 <b>Email :</b> ${escapeTelegramHtml(newCustomer.email)}\n` +
-        `🆔 <b>UUID :</b> <code>${escapeTelegramHtml(uuid)}</code>`,
+        `🆔 <b>UUID :</b> <code>${escapeTelegramHtml(uuid)}</code>` +
+        (referrer ? `\n🎁 <b>Parrain :</b> ${escapeTelegramHtml(referrer.name)} (${escapeTelegramHtml(referrer.qrCodeToken)})` : ""),
       "HTML",
     ).catch(() => {});
 
@@ -530,23 +599,14 @@ export async function POST(request: NextRequest) {
     );
 
     const nextCustomers = shouldCreditPoints
-      ? crm.customers.map((c) => {
-          if (c.id !== order.customerId) return c;
-          const nextRewards = order.rewardCodeUsed
-            ? c.rewardsClaimed.map((r) =>
-                r.code === order.rewardCodeUsed && r.status === "disponible"
-                  ? { ...r, status: "utilisé" as const, usedAt: now }
-                  : r,
-              )
-            : c.rewardsClaimed;
-          return {
-            ...c,
-            points: c.points + order.pointsEarned,
-            totalPointsEarned: (c.totalPointsEarned ?? c.points) + order.pointsEarned,
-            totalSpentFcfa: c.totalSpentFcfa + order.amountFcfa,
-            rewardsClaimed: nextRewards,
-          };
-        })
+      ? applyCustomerPointsAndReferralBonus(
+          crm.customers,
+          order.customerId,
+          order.pointsEarned,
+          order.amountFcfa,
+          order.rewardCodeUsed,
+          now,
+        )
       : crm.customers;
 
     const updated = await saveCrmData({
@@ -554,7 +614,11 @@ export async function POST(request: NextRequest) {
       loyaltyOrders: nextOrders,
       customers: nextCustomers,
     });
-    return NextResponse.json({ data: updated, orders: updated.loyaltyOrders });
+    return NextResponse.json({
+      data: updated,
+      orders: updated.loyaltyOrders,
+      customers: updated.customers.map(sanitizeCustomer),
+    });
   }
 
   if (action === "add_order_support_note") {
@@ -621,23 +685,14 @@ export async function POST(request: NextRequest) {
         : o,
     );
 
-    const nextCustomers = crm.customers.map((c) => {
-      if (c.id !== order.customerId) return c;
-      const nextRewards = order.rewardCodeUsed
-        ? c.rewardsClaimed.map((r) =>
-            r.code === order.rewardCodeUsed && r.status === "disponible"
-              ? { ...r, status: "utilisé" as const, usedAt: now }
-              : r,
-          )
-        : c.rewardsClaimed;
-      return {
-        ...c,
-        points: c.points + order.pointsEarned,
-        totalPointsEarned: (c.totalPointsEarned ?? c.points) + order.pointsEarned,
-        totalSpentFcfa: c.totalSpentFcfa + order.amountFcfa,
-        rewardsClaimed: nextRewards,
-      };
-    });
+    const nextCustomers = applyCustomerPointsAndReferralBonus(
+      crm.customers,
+      order.customerId,
+      order.pointsEarned,
+      order.amountFcfa,
+      order.rewardCodeUsed,
+      now,
+    );
 
     const updated = await saveCrmData({
       ...crm,
@@ -722,15 +777,13 @@ export async function POST(request: NextRequest) {
       supportNotes: [],
     };
 
-    const nextCustomers = crm.customers.map((c) =>
-      c.id === customer.id
-        ? {
-            ...c,
-            points: c.points + pointsEarned,
-            totalPointsEarned: (c.totalPointsEarned ?? c.points) + pointsEarned,
-            totalSpentFcfa: c.totalSpentFcfa + parsed.data.amountFcfa,
-          }
-        : c,
+    const nextCustomers = applyCustomerPointsAndReferralBonus(
+      crm.customers,
+      customer.id,
+      pointsEarned,
+      parsed.data.amountFcfa,
+      undefined,
+      now,
     );
 
     const updated = await saveCrmData({
@@ -823,15 +876,13 @@ export async function POST(request: NextRequest) {
     );
 
     const nextCustomers = shouldCreditNow
-      ? crm.customers.map((c) =>
-          c.id === customer.id
-            ? {
-                ...c,
-                points: c.points + pointsToCredit,
-                totalPointsEarned: (c.totalPointsEarned ?? c.points) + pointsToCredit,
-                totalSpentFcfa: c.totalSpentFcfa + order.amountFcfa,
-              }
-            : c,
+      ? applyCustomerPointsAndReferralBonus(
+          crm.customers,
+          customer.id,
+          pointsToCredit,
+          order.amountFcfa,
+          order.rewardCodeUsed,
+          now,
         )
       : crm.customers;
 
@@ -851,6 +902,222 @@ export async function POST(request: NextRequest) {
       message: shouldCreditNow
         ? `Carte de ${customer.name} rattachée ! +${pointsToCredit} pts crédités (solde : ${updatedCustomer?.points ?? 0} pts).`
         : `Carte de ${customer.name} rattachée ! Les +${pointsToCredit} pts seront crédités dès validation du paiement.`,
+    });
+  }
+
+  if (action === "forgot_request") {
+    const schema = z.object({
+      email: z.string().trim().email("Email invalide"),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Adresse email invalide" }, { status: 400 });
+    }
+    const emailLower = parsed.data.email.toLowerCase();
+    const customer = crm.customers.find((c) => c.email.toLowerCase() === emailLower);
+    if (!customer) {
+      return NextResponse.json({
+        ok: true,
+        message: "Si ce compte existe, un code à 6 chiffres a été envoyé par email.",
+      });
+    }
+
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetOtpHash = await hashPassword(code);
+    const resetOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    await saveCrmData({
+      ...crm,
+      customers: crm.customers.map((c) =>
+        c.id === customer.id ? { ...c, resetOtpHash, resetOtpExpiresAt } : c,
+      ),
+    });
+
+    await sendEmail({
+      to: [{ email: customer.email, name: customer.name }],
+      subject: `🔑 Code de réinitialisation La Cachette : ${code}`,
+      html: `
+        <div style="font-family:sans-serif;background:#171310;color:#E8D8B8;padding:32px;border-radius:12px;">
+          <h2 style="color:#C59A4A;margin-top:0;">Réinitialisation de votre mot de passe</h2>
+          <p>Bonjour <strong>${escapeHtml(customer.name)}</strong>,</p>
+          <p>Voici votre code de vérification (valable 10 minutes) :</p>
+          <p style="font-family:monospace;font-size:32px;letter-spacing:8px;color:#C59A4A;font-weight:bold;">${code}</p>
+        </div>
+      `,
+    }).catch(() => {});
+
+    return NextResponse.json({
+      ok: true,
+      message: "Un code de réinitialisation a été envoyé à votre adresse email.",
+    });
+  }
+
+  if (action === "forgot_reset") {
+    const schema = z.object({
+      email: z.string().trim().email("Email invalide"),
+      code: z.string().trim().length(6, "Code à 6 chiffres requis"),
+      newPassword: z.string().min(6, "6 caractères minimum").max(100),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+    const emailLower = parsed.data.email.toLowerCase();
+    const customer = crm.customers.find((c) => c.email.toLowerCase() === emailLower);
+    if (!customer || !customer.resetOtpHash || !customer.resetOtpExpiresAt) {
+      return NextResponse.json({ error: "Code expiré ou invalide." }, { status: 401 });
+    }
+    if (new Date() > new Date(customer.resetOtpExpiresAt)) {
+      return NextResponse.json({ error: "Code expiré. Recommencez la demande." }, { status: 401 });
+    }
+    const valid = await verifyPassword(parsed.data.code, customer.resetOtpHash);
+    if (!valid) {
+      return NextResponse.json({ error: "Code incorrect." }, { status: 401 });
+    }
+
+    const passwordHash = await hashPassword(parsed.data.newPassword);
+    await saveCrmData({
+      ...crm,
+      customers: crm.customers.map((c) =>
+        c.id === customer.id
+          ? { ...c, passwordHash, resetOtpHash: undefined, resetOtpExpiresAt: undefined }
+          : c,
+      ),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      message: "Mot de passe réinitialisé ! Vous pouvez maintenant vous connecter.",
+    });
+  }
+
+  if (action === "update_profile") {
+    const customerId = await getCustomerIdFromCookie();
+    if (!customerId) {
+      return NextResponse.json({ error: "Connexion requise" }, { status: 401 });
+    }
+    const schema = z.object({
+      email: z.string().trim().email("Email invalide").optional(),
+      phone: z.string().trim().min(6, "Téléphone invalide").max(30).optional(),
+      currentPassword: z.string().optional(),
+      newPassword: z.string().min(6, "6 caractères minimum").max(100).optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+    const customer = crm.customers.find((c) => c.id === customerId);
+    if (!customer) {
+      return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
+    }
+
+    let nextEmail = customer.email;
+    if (parsed.data.email && parsed.data.email.toLowerCase() !== customer.email.toLowerCase()) {
+      const candidate = parsed.data.email.toLowerCase();
+      if (crm.customers.some((c) => c.id !== customer.id && c.email.toLowerCase() === candidate)) {
+        return NextResponse.json(
+          { error: "Cette adresse email est déjà utilisée par un autre compte." },
+          { status: 409 },
+        );
+      }
+      nextEmail = candidate;
+    }
+
+    let nextPasswordHash = customer.passwordHash;
+    if (parsed.data.newPassword) {
+      if (!parsed.data.currentPassword) {
+        return NextResponse.json(
+          { error: "Saisissez votre mot de passe actuel pour en définir un nouveau." },
+          { status: 400 },
+        );
+      }
+      const ok = await verifyPassword(parsed.data.currentPassword, customer.passwordHash);
+      if (!ok) {
+        return NextResponse.json({ error: "Mot de passe actuel incorrect." }, { status: 401 });
+      }
+      nextPasswordHash = await hashPassword(parsed.data.newPassword);
+    }
+
+    const updatedCustomers = crm.customers.map((c) =>
+      c.id === customer.id
+        ? {
+            ...c,
+            email: nextEmail,
+            phone: parsed.data.phone ?? c.phone,
+            passwordHash: nextPasswordHash,
+          }
+        : c,
+    );
+    const updated = await saveCrmData({ ...crm, customers: updatedCustomers });
+    const fresh = updated.customers.find((c) => c.id === customer.id)!;
+    return NextResponse.json({
+      customer: sanitizeCustomer(fresh),
+      message: "Profil mis à jour avec succès !",
+    });
+  }
+
+  if (action === "admin_send_password_reset") {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: "Accès staff requis" }, { status: 403 });
+
+    const schema = z.object({
+      customerId: z.string().trim().min(1, "Client requis"),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Client invalide" }, { status: 400 });
+    }
+
+    const customer = crm.customers.find((c) => c.id === parsed.data.customerId);
+    if (!customer) {
+      return NextResponse.json({ error: "Client introuvable" }, { status: 404 });
+    }
+
+    const tempPassword = `LC${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    const passwordHash = await hashPassword(tempPassword);
+
+    await saveCrmData({
+      ...crm,
+      customers: crm.customers.map((c) =>
+        c.id === customer.id
+          ? { ...c, passwordHash, resetOtpHash: undefined, resetOtpExpiresAt: undefined }
+          : c,
+      ),
+    });
+
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
+    await sendEmail({
+      to: [{ email: customer.email, name: customer.name }],
+      subject: "🔑 Votre nouveau mot de passe temporaire — La Cachette",
+      html: `
+        <div style="font-family:sans-serif;background:#171310;color:#E8D8B8;padding:32px;border-radius:12px;">
+          <h2 style="color:#C59A4A;margin-top:0;">Accès à votre espace client La Cachette</h2>
+          <p>Bonjour <strong>${escapeHtml(customer.name)}</strong>,</p>
+          <p>Notre équipe vous a généré un nouveau mot de passe temporaire pour accéder à votre carte fidélité :</p>
+          <p style="font-family:monospace;font-size:26px;letter-spacing:4px;color:#C59A4A;font-weight:bold;">${escapeHtml(tempPassword)}</p>
+          <p style="font-size:13px;color:#b0a090;">Vous pourrez le modifier dès votre connexion dans l'onglet <strong>Profil</strong>.</p>
+          <p style="margin-top:20px;">
+            <a href="${siteUrl}/client" style="background:#C59A4A;color:#171310;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold;">
+              Me connecter
+            </a>
+          </p>
+        </div>
+      `,
+    }).catch(() => {});
+
+    return NextResponse.json({
+      ok: true,
+      tempPassword,
+      email: customer.email,
+      phone: customer.phone,
+      name: customer.name,
+      message: `Nouveau mot de passe temporaire envoyé par email à ${customer.email}.`,
     });
   }
 

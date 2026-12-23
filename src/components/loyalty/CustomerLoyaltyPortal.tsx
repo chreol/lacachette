@@ -26,14 +26,19 @@ import {
   Zap,
   ChevronDown,
   CalendarDays,
+  User,
+  Copy,
+  Check,
+  Share2,
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
-import type {
-  CustomerReward,
-  DeliveryMode,
-  LoyaltyOrder,
-  LoyaltyTier,
-  PaymentMethod,
+import {
+  formatMemberNumber,
+  type CustomerReward,
+  type DeliveryMode,
+  type LoyaltyOrder,
+  type LoyaltyTier,
+  type PaymentMethod,
 } from "@/lib/crm-types";
 import type { MenuItem } from "@/types/restaurant";
 
@@ -50,6 +55,9 @@ interface PublicCustomer {
   totalSpentFcfa: number;
   createdAt: string;
   rewardsClaimed: CustomerReward[];
+  referralsCount?: number;
+  referralPointsEarned?: number;
+  referredByCode?: string;
 }
 
 interface CartItem {
@@ -96,7 +104,7 @@ export default function CustomerLoyaltyPortal({
 }: {
   menuItems?: MenuItem[];
 }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot_request" | "forgot_reset">("login");
   const [customer, setCustomer] = useState<PublicCustomer | null>(null);
   const [orders, setOrders] = useState<LoyaltyOrder[]>([]);
   const [tiers, setTiers] = useState<LoyaltyTier[]>([]);
@@ -111,6 +119,18 @@ export default function CustomerLoyaltyPortal({
   const [regCustomDial, setRegCustomDial] = useState("+");
   const [regPhone, setRegPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [referralCode, setReferralCode] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
+
+  // Profile edit form
+  const [profEmail, setProfEmail] = useState("");
+  const [profDial, setProfDial] = useState("+237");
+  const [profPhone, setProfPhone] = useState("");
+  const [profCurrentPw, setProfCurrentPw] = useState("");
+  const [profNewPw, setProfNewPw] = useState("");
+  const [profSaving, setProfSaving] = useState(false);
+  const [copiedRef, setCopiedRef] = useState(false);
 
   // Cart & Order form
   const [selectedMenuId, setSelectedMenuId] = useState<string>(menuItems[0]?.id ?? "");
@@ -132,7 +152,7 @@ export default function CustomerLoyaltyPortal({
   const [qrZoomed, setQrZoomed] = useState(false);
   const [vipQrZoomed, setVipQrZoomed] = useState(false);
   const [tiersOpen, setTiersOpen] = useState(false);
-  const [portalTab, setPortalTab] = useState<"order" | "reserve">("order");
+  const [portalTab, setPortalTab] = useState<"order" | "reserve" | "profile">("order");
   const [resDate, setResDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [resTime, setResTime] = useState("19:00");
   const [resGuests, setResGuests] = useState(2);
@@ -163,7 +183,25 @@ export default function CustomerLoyaltyPortal({
     const { dial, num } = splitPhone(c.phone);
     setOrderDial(dial);
     setOrderPhone(num);
+    setProfEmail(c.email);
+    setProfDial(dial);
+    setProfPhone(num);
   };
+
+  useEffect(() => {
+    try {
+      const refParam = new URLSearchParams(window.location.search).get("ref");
+      if (refParam) {
+        const raf = requestAnimationFrame(() => {
+          setReferralCode(refParam.trim());
+          setMode("register");
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -199,7 +237,14 @@ export default function CustomerLoyaltyPortal({
 
     const payload =
       mode === "register"
-        ? { action: "register", name, email, phone: fullRegPhone, password }
+        ? {
+            action: "register",
+            name,
+            email,
+            phone: fullRegPhone,
+            password,
+            referralCode: referralCode.trim(),
+          }
         : { action: "login", email, password };
 
     const res = await fetch("/api/loyalty", {
@@ -225,6 +270,106 @@ export default function CustomerLoyaltyPortal({
     setPassword("");
     if (mode === "register") {
       setNotice("Compte créé ! Un email de confirmation vous a été envoyé.");
+    }
+  };
+
+  const handleForgotRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "forgot_request", email }),
+    });
+    const json = (await res.json()) as { message?: string; error?: string };
+    if (!res.ok) {
+      setError(json.error ?? "Impossible d'envoyer le code.");
+      return;
+    }
+    setNotice(json.message ?? "Code envoyé par email !");
+    setMode("forgot_reset");
+  };
+
+  const handleForgotReset = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "forgot_reset",
+        email,
+        code: resetCode,
+        newPassword: resetNewPassword,
+      }),
+    });
+    const json = (await res.json()) as { message?: string; error?: string };
+    if (!res.ok) {
+      setError(json.error ?? "Code invalide ou expiré.");
+      return;
+    }
+    setNotice(json.message ?? "Mot de passe réinitialisé !");
+    setResetCode("");
+    setResetNewPassword("");
+    setMode("login");
+  };
+
+  const handleUpdateProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customer) return;
+    setError(null);
+    setNotice(null);
+    setProfSaving(true);
+    try {
+      const cleanDigits = profPhone.replace(/\D/g, "");
+      if (profDial === "+237" && cleanDigits.length !== 9) {
+        setError("Pour +237, veuillez saisir 9 chiffres.");
+        return;
+      }
+      const res = await fetch("/api/loyalty", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_profile",
+          email: profEmail.trim(),
+          phone: `${profDial}${cleanDigits}`,
+          currentPassword: profCurrentPw || undefined,
+          newPassword: profNewPw || undefined,
+        }),
+      });
+      const json = (await res.json()) as {
+        customer?: PublicCustomer;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(json.error ?? "Impossible de mettre à jour le profil.");
+        return;
+      }
+      if (json.customer) {
+        setCustomer(json.customer);
+        prefillFromCustomer(json.customer);
+      }
+      setProfCurrentPw("");
+      setProfNewPw("");
+      setNotice(json.message ?? "Profil mis à jour !");
+    } finally {
+      setProfSaving(false);
+    }
+  };
+
+  const handleCopyReferral = async () => {
+    if (!customer) return;
+    const link = `${window.location.origin}/client?ref=${encodeURIComponent(customer.qrCodeToken)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedRef(true);
+      setTimeout(() => setCopiedRef(false), 2500);
+      setNotice("Lien d'invitation copié ! Partagez-le pour gagner +10 pts par ami.");
+    } catch {
+      setError("Copie impossible.");
     }
   };
 
@@ -579,77 +724,168 @@ export default function CustomerLoyaltyPortal({
           </button>
         </div>
 
+        {notice && (
+          <div className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-700/50 rounded-xl px-3.5 py-2.5">
+            {notice}
+          </div>
+        )}
         {error && (
           <div className="text-xs text-red-400 bg-red-950/40 border border-red-800/50 rounded-xl px-3.5 py-2.5">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleAuth} className="space-y-3">
-          {mode === "register" && (
-            <>
-              <input
-                type="text"
-                required
-                placeholder="Nom & Prénom *"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-              />
-              <div className="flex gap-2">
-                <select
-                  value={regDial}
-                  onChange={(e) => setRegDial(e.target.value)}
-                  className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#C59A4A] font-semibold outline-none"
-                >
-                  {COUNTRY_CODES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-                {regDial === "Autre" && (
-                  <input
-                    type="text"
-                    placeholder="+..."
-                    value={regCustomDial}
-                    onChange={(e) => setRegCustomDial(e.target.value)}
-                    className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#E8D8B8] outline-none"
-                  />
-                )}
+        {(mode === "login" || mode === "register") && (
+          <form onSubmit={handleAuth} className="space-y-3">
+            {mode === "register" && (
+              <>
                 <input
-                  type="tel"
+                  type="text"
                   required
-                  maxLength={regDial === "+237" ? 9 : 15}
-                  placeholder={regDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro WhatsApp *"}
-                  value={regPhone}
-                  onChange={(e) => setRegPhone(e.target.value.replace(/\D/g, ""))}
-                  className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                  placeholder="Nom & Prénom *"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
                 />
-              </div>
-            </>
-          )}
-          <input
-            type="email"
-            required
-            placeholder="Adresse email *"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-          />
-          <PasswordInput
-            required
-            minLength={6}
-            placeholder="Mot de passe (6+ caractères) *"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-          />
-          <button
-            type="submit"
-            className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm hover:opacity-90"
-          >
-            {mode === "register" ? "Créer ma carte de fidélité QR" : "Accéder à ma carte"}
-          </button>
-        </form>
+                <div className="flex gap-2">
+                  <select
+                    value={regDial}
+                    onChange={(e) => setRegDial(e.target.value)}
+                    className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#C59A4A] font-semibold outline-none"
+                  >
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                  {regDial === "Autre" && (
+                    <input
+                      type="text"
+                      placeholder="+..."
+                      value={regCustomDial}
+                      onChange={(e) => setRegCustomDial(e.target.value)}
+                      className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#E8D8B8] outline-none"
+                    />
+                  )}
+                  <input
+                    type="tel"
+                    required
+                    maxLength={regDial === "+237" ? 9 : 15}
+                    placeholder={regDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro WhatsApp *"}
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value.replace(/\D/g, ""))}
+                    className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="Code de parrainage (optionnel — +10 pts pour votre ami)"
+                  value={referralCode}
+                  onChange={(e) => setReferralCode(e.target.value)}
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-xs text-[#C59A4A] placeholder:text-[#E8D8B8]/35 outline-none focus:border-[#C59A4A]"
+                />
+              </>
+            )}
+            <input
+              type="email"
+              required
+              placeholder="Adresse email *"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+            <PasswordInput
+              required
+              minLength={6}
+              placeholder="Mot de passe (6+ caractères) *"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm hover:opacity-90"
+            >
+              {mode === "register" ? "Créer ma carte de fidélité QR" : "Accéder à ma carte"}
+            </button>
+            {mode === "login" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("forgot_request");
+                  setError(null);
+                  setNotice(null);
+                }}
+                className="w-full text-center text-xs text-[#C59A4A]/80 hover:text-[#C59A4A] hover:underline pt-1"
+              >
+                Mot de passe oublié ?
+              </button>
+            )}
+          </form>
+        )}
+
+        {mode === "forgot_request" && (
+          <form onSubmit={handleForgotRequest} className="space-y-3">
+            <p className="text-xs text-[#E8D8B8]/65 text-center">
+              Saisissez votre email pour recevoir un code à 6 chiffres et réinitialiser votre mot de passe.
+            </p>
+            <input
+              type="email"
+              required
+              placeholder="Votre adresse email *"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm"
+            >
+              Envoyer le code par email
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("login")}
+              className="w-full text-center text-xs text-[#E8D8B8]/50 hover:text-[#E8D8B8]"
+            >
+              ← Retour à la connexion
+            </button>
+          </form>
+        )}
+
+        {mode === "forgot_reset" && (
+          <form onSubmit={handleForgotReset} className="space-y-3">
+            <input
+              type="text"
+              required
+              maxLength={6}
+              placeholder="Code à 6 chiffres reçu *"
+              value={resetCode}
+              onChange={(e) => setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-center font-mono text-lg tracking-[0.4em] text-[#C59A4A] outline-none focus:border-[#C59A4A]"
+            />
+            <PasswordInput
+              required
+              minLength={6}
+              placeholder="Nouveau mot de passe (6+ car.) *"
+              value={resetNewPassword}
+              onChange={(e) => setResetNewPassword(e.target.value)}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm"
+            >
+              Réinitialiser le mot de passe
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("login")}
+              className="w-full text-center text-xs text-[#E8D8B8]/50 hover:text-[#E8D8B8]"
+            >
+              ← Retour à la connexion
+            </button>
+          </form>
+        )}
       </div>
     );
   }
@@ -663,8 +899,9 @@ export default function CustomerLoyaltyPortal({
     email: customer.email,
     points: customer.points,
   });
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&bgcolor=171310&color=C59A4A&data=${encodeURIComponent(qrPayload)}`;
-  const qrUrlLarge = `https://api.qrserver.com/v1/create-qr-code/?size=360x360&bgcolor=171310&color=C59A4A&data=${encodeURIComponent(qrPayload)}`;
+  // QR haute lisibilité (fond blanc / modules sombres) pour un scan instantané sur tous les appareils
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&bgcolor=FFFFFF&color=171310&margin=6&data=${encodeURIComponent(qrPayload)}`;
+  const qrUrlLarge = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&bgcolor=FFFFFF&color=171310&margin=10&data=${encodeURIComponent(qrPayload)}`;
 
   return (
     <div className="space-y-3">
@@ -675,7 +912,7 @@ export default function CustomerLoyaltyPortal({
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[10px] uppercase tracking-wider text-[#C59A4A] font-semibold truncate">
-                  {customer.name} {customer.memberNumber ? `· #${String(customer.memberNumber).padStart(4, "0")}` : ""}
+                  {customer.name} · {formatMemberNumber(customer.memberNumber)}
                 </p>
                 <p className="text-[10px] text-[#E8D8B8]/50 truncate">{customer.phone}</p>
               </div>
@@ -895,27 +1132,151 @@ export default function CustomerLoyaltyPortal({
         </div>
       )}
 
-      {/* Switch Commander | Réserver table/salon */}
-      <div className="grid grid-cols-2 gap-2 bg-[#1a1614] p-1.5 rounded-2xl border border-[#4A2C20]/60">
+      {/* Switch Commander | Réserver | Profil & Inviter */}
+      <div className="grid grid-cols-3 gap-1.5 bg-[#1a1614] p-1.5 rounded-2xl border border-[#4A2C20]/60">
         <button
           type="button"
           onClick={() => setPortalTab("order")}
-          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+          className={`py-2 px-2 rounded-xl text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
             portalTab === "order" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
           }`}
         >
-          <ShoppingBag className="w-4 h-4" /> Passer commande
+          <ShoppingBag className="w-4 h-4 flex-shrink-0" /> <span className="truncate">Commander</span>
         </button>
         <button
           type="button"
           onClick={() => setPortalTab("reserve")}
-          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+          className={`py-2 px-2 rounded-xl text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
             portalTab === "reserve" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
           }`}
         >
-          <CalendarDays className="w-4 h-4" /> Réserver table / salon
+          <CalendarDays className="w-4 h-4 flex-shrink-0" /> <span className="truncate">Réserver</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPortalTab("profile")}
+          className={`py-2 px-2 rounded-xl text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
+            portalTab === "profile" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+          }`}
+        >
+          <User className="w-4 h-4 flex-shrink-0" /> <span className="truncate">Profil</span>
         </button>
       </div>
+
+      {/* Onglet Profil & Parrainage (+10 pts par ami invité qui paie une commande) */}
+      {portalTab === "profile" && (
+        <div className="space-y-4">
+          {/* Parrainage */}
+          <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-[#C59A4A]/45 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-[family-name:var(--font-playfair)] text-lg text-[#C59A4A] flex items-center gap-2">
+                <Share2 className="w-4 h-4" /> Inviter des amis (+10 pts / ami)
+              </h3>
+              <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 font-semibold">
+                {customer.referralsCount ?? 0} invité(s) · +{customer.referralPointsEarned ?? 0} pts gagnés
+              </span>
+            </div>
+            <p className="text-xs text-[#E8D8B8]/70">
+              Partagez votre lien d&apos;invitation. Dès qu&apos;un ami inscrit passe une commande et qu&apos;elle est marquée payée, vous gagnez automatiquement <strong>+10 points de fidélité</strong> utilisables sur tout le menu !
+            </p>
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-mono text-[#C59A4A] truncate">
+                {customer.qrCodeToken}
+              </span>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyReferral()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#C59A4A] text-[#171310] text-xs font-bold"
+                >
+                  {copiedRef ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedRef ? "Copié" : "Copier lien"}
+                </button>
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `Rejoins La Cachette et gagne des récompenses ! Utilise mon lien d'invitation : https://lacachette-nu.vercel.app/client?ref=${customer.qrCodeToken}`,
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700/40 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
+                >
+                  WhatsApp
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* Modifier mes informations de profil */}
+          <form
+            onSubmit={handleUpdateProfile}
+            className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-3"
+          >
+            <h3 className="font-[family-name:var(--font-playfair)] text-lg text-[#E8D8B8]">
+              Mon profil client ({formatMemberNumber(customer.memberNumber)})
+            </h3>
+            <p className="text-[11px] text-[#E8D8B8]/45 font-mono break-all">
+              UUID : {customer.uuid ?? customer.id}
+            </p>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Adresse email</label>
+              <input
+                type="email"
+                required
+                value={profEmail}
+                onChange={(e) => setProfEmail(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Téléphone</label>
+              <div className="flex gap-2">
+                <select
+                  value={profDial}
+                  onChange={(e) => setProfDial(e.target.value)}
+                  className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold"
+                >
+                  {COUNTRY_CODES.filter((c) => c !== "Autre").map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <input
+                  type="tel"
+                  required
+                  maxLength={profDial === "+237" ? 9 : 15}
+                  value={profPhone}
+                  onChange={(e) => setProfPhone(e.target.value.replace(/\D/g, ""))}
+                  className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+            </div>
+            <div className="pt-2 border-t border-[#4A2C20]/40 space-y-2">
+              <p className="text-[11px] text-[#C59A4A] font-semibold">
+                Changer le mot de passe (optionnel)
+              </p>
+              <PasswordInput
+                placeholder="Mot de passe actuel"
+                value={profCurrentPw}
+                onChange={(e) => setProfCurrentPw(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+              <PasswordInput
+                minLength={6}
+                placeholder="Nouveau mot de passe (6+ car.)"
+                value={profNewPw}
+                onChange={(e) => setProfNewPw(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={profSaving}
+              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-50"
+            >
+              {profSaving ? "Enregistrement…" : "Enregistrer mon profil"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Réservation table ou salon depuis l'espace client */}
       {portalTab === "reserve" && (
@@ -1656,7 +2017,7 @@ export default function CustomerLoyaltyPortal({
                   <QrCode className="w-4 h-4" /> Carte Fidélité VIP
                 </p>
                 <p className="text-[11px] text-[#E8D8B8]/70 truncate">
-                  {customer.name}{customer.memberNumber ? ` · #${String(customer.memberNumber).padStart(4, "0")}` : ""}
+                  {customer.name} · {formatMemberNumber(customer.memberNumber)}
                 </p>
               </div>
               <button

@@ -10,6 +10,41 @@ interface QrScannerModalProps {
   onClose: () => void;
 }
 
+type BarcodeDetectorLike = {
+  detect(source: CanvasImageSource): Promise<{ rawValue?: string }[]>;
+};
+
+function decodeCanvasWithJsQr(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+): string | null {
+  const { width, height } = canvas;
+  if (width <= 0 || height <= 0) return null;
+
+  const imageData = ctx.getImageData(0, 0, width, height);
+  // attemptBoth est indispensable pour lire les QR codes clairs/or sur fond sombre (La Cachette)
+  const direct = jsQR(imageData.data, width, height, {
+    inversionAttempts: "attemptBoth",
+  });
+  if (direct?.data) return direct.data;
+
+  // Deuxième passe : niveaux de gris + fort contraste (utile pour les QR or #C59A4A sur fond #171310)
+  const data = imageData.data;
+  const boosted = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    const v = lum > 100 ? 255 : 0;
+    boosted[i] = v;
+    boosted[i + 1] = v;
+    boosted[i + 2] = v;
+    boosted[i + 3] = 255;
+  }
+  const highContrast = jsQR(boosted, width, height, {
+    inversionAttempts: "attemptBoth",
+  });
+  return highContrast?.data ?? null;
+}
+
 export default function QrScannerModal({
   title = "Scanner la carte QR Fidélité",
   onScan,
@@ -18,16 +53,32 @@ export default function QrScannerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [statusText, setStatusText] = useState("Activation de la caméra…");
   const [starting, setStarting] = useState(true);
   const onScanRef = useRef(onScan);
+
   useEffect(() => {
     onScanRef.current = onScan;
   }, [onScan]);
 
   useEffect(() => {
     let active = true;
-    let rafId = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     let stream: MediaStream | null = null;
+    let detector: BarcodeDetectorLike | null = null;
+
+    if (typeof window !== "undefined" && "BarcodeDetector" in window) {
+      try {
+        const Ctor = (
+          window as unknown as {
+            BarcodeDetector: new (opts?: { formats?: string[] }) => BarcodeDetectorLike;
+          }
+        ).BarcodeDetector;
+        detector = new Ctor({ formats: ["qr_code"] });
+      } catch {
+        detector = null;
+      }
+    }
 
     const stopStream = () => {
       if (stream) {
@@ -36,31 +87,59 @@ export default function QrScannerModal({
       }
     };
 
-    const tick = () => {
+    const scheduleNext = () => {
+      if (!active) return;
+      timerId = setTimeout(() => {
+        void scanFrame();
+      }, 180);
+    };
+
+    const scanFrame = async () => {
       if (!active) return;
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        if (w > 0 && h > 0) {
+      if (video && canvas && video.readyState >= video.HAVE_CURRENT_DATA) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (vw > 0 && vh > 0) {
+          // Redimensionner à max 720px pour accélérer le décodage mobile
+          const scale = Math.min(1, 720 / Math.max(vw, vh));
+          const w = Math.max(1, Math.round(vw * scale));
+          const h = Math.max(1, Math.round(vh * scale));
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d", { willReadFrequently: true });
           if (ctx) {
             ctx.drawImage(video, 0, 0, w, h);
-            const imageData = ctx.getImageData(0, 0, w, h);
-            const code = jsQR(imageData.data, w, h, { inversionAttempts: "dontInvert" });
-            if (code?.data) {
+
+            // 1. Essai natif BarcodeDetector (ultra rapide sur Chrome/Android)
+            if (detector) {
+              try {
+                const found = await detector.detect(canvas);
+                const val = found.find((f) => typeof f.rawValue === "string" && f.rawValue)?.rawValue;
+                if (val && active) {
+                  active = false;
+                  stopStream();
+                  onScanRef.current(val);
+                  return;
+                }
+              } catch {
+                // fallback jsQR
+              }
+            }
+
+            // 2. Fallback universel jsQR (attemptBoth + passe fort contraste)
+            const decoded = decodeCanvasWithJsQr(canvas, ctx);
+            if (decoded && active) {
               active = false;
               stopStream();
-              onScanRef.current(code.data);
+              onScanRef.current(decoded);
               return;
             }
           }
         }
       }
-      rafId = requestAnimationFrame(tick);
+      scheduleNext();
     };
 
     const startCamera = async () => {
@@ -68,10 +147,18 @@ export default function QrScannerModal({
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error("Caméra non prise en charge par ce navigateur.");
         }
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-          audio: false,
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" } },
+            audio: false,
+          });
+        } catch {
+          // Fallback caméra par défaut (ex: webcam PC)
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
         if (!active) {
           stopStream();
           return;
@@ -83,7 +170,8 @@ export default function QrScannerModal({
           await video.play();
         }
         setStarting(false);
-        rafId = requestAnimationFrame(tick);
+        setStatusText("Placez le QR Code dans le cadre…");
+        scheduleNext();
       } catch (err) {
         if (!active) return;
         setStarting(false);
@@ -99,7 +187,7 @@ export default function QrScannerModal({
 
     return () => {
       active = false;
-      cancelAnimationFrame(rafId);
+      if (timerId) clearTimeout(timerId);
       stopStream();
     };
   }, []);
@@ -113,17 +201,19 @@ export default function QrScannerModal({
       const img = new Image();
       img.onload = () => {
         const canvas = canvasRef.current ?? document.createElement("canvas");
-        canvas.width = img.width;
-        canvas.height = img.height;
+        const scale = Math.min(1, 1000 / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        const imageData = ctx.getImageData(0, 0, img.width, img.height);
-        const code = jsQR(imageData.data, img.width, img.height);
-        if (code?.data) {
-          onScanRef.current(code.data);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const decoded = decodeCanvasWithJsQr(canvas, ctx);
+        if (decoded) {
+          onScanRef.current(decoded);
         } else {
-          setCameraError("Aucun QR Code détecté dans cette image.");
+          setCameraError(
+            "Aucun QR Code détecté dans cette image. Essayez une capture plus nette et cadrée.",
+          );
         }
       };
       if (typeof reader.result === "string") img.src = reader.result;
@@ -156,15 +246,14 @@ export default function QrScannerModal({
         </div>
 
         <div className="relative rounded-2xl overflow-hidden bg-[#0F0D0A] border border-[#4A2C20]/70 aspect-square flex items-center justify-center">
-          <video ref={videoRef} className="w-full h-full object-cover" muted />
+          <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
           <canvas ref={canvasRef} className="hidden" />
-          {/* Cadre viseur */}
           {!cameraError && (
-            <div className="pointer-events-none absolute inset-12 border-2 border-[#C59A4A]/80 rounded-2xl shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
+            <div className="pointer-events-none absolute inset-10 border-2 border-[#C59A4A]/85 rounded-2xl shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
           )}
-          {starting && !cameraError && (
-            <p className="absolute text-xs text-[#E8D8B8]/70 bg-black/60 px-3 py-1.5 rounded-lg">
-              Activation de la caméra…
+          {!cameraError && (
+            <p className="absolute bottom-3 text-[11px] text-[#E8D8B8]/90 bg-black/65 px-3 py-1 rounded-full">
+              {starting ? "Activation de la caméra…" : statusText}
             </p>
           )}
           {cameraError && (

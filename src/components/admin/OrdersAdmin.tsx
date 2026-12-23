@@ -19,9 +19,15 @@ import {
   Search,
   Link2,
   X,
+  KeyRound,
 } from "lucide-react";
 import QrScannerModal from "@/components/admin/QrScannerModal";
-import type { CustomerReward, LoyaltyOrder, OrderStatus } from "@/lib/crm-types";
+import {
+  formatMemberNumber,
+  type CustomerReward,
+  type LoyaltyOrder,
+  type OrderStatus,
+} from "@/lib/crm-types";
 
 const STATUS_OPTIONS: OrderStatus[] = [
   "en_attente",
@@ -34,6 +40,7 @@ const STATUS_OPTIONS: OrderStatus[] = [
 
 interface PublicCustomerSummary {
   id: string;
+  uuid?: string;
   memberNumber?: number;
   name: string;
   email: string;
@@ -43,6 +50,10 @@ interface PublicCustomerSummary {
   totalPointsEarned?: number;
   totalSpentFcfa: number;
   rewardsClaimed: CustomerReward[];
+  referralsCount?: number;
+  referralPointsEarned?: number;
+  referredByCode?: string;
+  createdAt?: string;
 }
 
 export default function OrdersAdmin() {
@@ -75,6 +86,14 @@ export default function OrdersAdmin() {
   const [attachOrderId, setAttachOrderId] = useState<string | null>(null);
   const [attachInput, setAttachInput] = useState<string>("");
   const [attachBusyId, setAttachBusyId] = useState<string | null>(null);
+  const [showCustomersList, setShowCustomersList] = useState(false);
+  const [sendingResetId, setSendingResetId] = useState<string | null>(null);
+  const [lastResetResult, setLastResetResult] = useState<{
+    name: string;
+    email: string;
+    phone: string;
+    tempPassword: string;
+  } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const showToast = useCallback((text: string, type: "ok" | "err" = "ok") => {
@@ -158,7 +177,7 @@ export default function OrdersAdmin() {
   const handleCopyCustomerInfo = async () => {
     if (!lookupCustomer) return;
     const info = [
-      `Client : ${lookupCustomer.name}${lookupCustomer.memberNumber ? ` (#${String(lookupCustomer.memberNumber).padStart(4, "0")})` : ""}`,
+      `Client : ${lookupCustomer.name} (${formatMemberNumber(lookupCustomer.memberNumber)})`,
       `Token QR : ${lookupCustomer.qrCodeToken}`,
       `Tél : ${lookupCustomer.phone}`,
       `Email : ${lookupCustomer.email}`,
@@ -172,6 +191,46 @@ export default function OrdersAdmin() {
       showToast("Informations client copiées !", "ok");
     } catch {
       showToast("Impossible de copier automatiquement.", "err");
+    }
+  };
+
+  const handleSendPasswordReset = async (customer: PublicCustomerSummary) => {
+    const ok = window.confirm(
+      `Générer et envoyer en 1 clic un nouveau mot de passe temporaire à ${customer.name} (${customer.email}) ?`,
+    );
+    if (!ok) return;
+    setSendingResetId(customer.id);
+    try {
+      const res = await fetch("/api/loyalty", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admin_send_password_reset", customerId: customer.id }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        tempPassword?: string;
+        email?: string;
+        phone?: string;
+        name?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(json.error ?? "Impossible d'envoyer le mot de passe.", "err");
+        return;
+      }
+      if (json.tempPassword) {
+        setLastResetResult({
+          name: json.name ?? customer.name,
+          email: json.email ?? customer.email,
+          phone: json.phone ?? customer.phone,
+          tempPassword: json.tempPassword,
+        });
+      }
+      showToast(json.message ?? "Mot de passe temporaire envoyé !", "ok");
+    } catch {
+      showToast("Erreur réseau lors de l'envoi du mot de passe.", "err");
+    } finally {
+      setSendingResetId(null);
     }
   };
 
@@ -359,14 +418,85 @@ export default function OrdersAdmin() {
           <div className="flex items-center gap-2 text-[#C59A4A] text-xs font-bold uppercase tracking-wider">
             <Search className="w-4 h-4" /> Consulter les points &amp; Scanner la carte QR client
           </div>
-          <button
-            type="button"
-            onClick={() => setScannerMode({ kind: "lookup" })}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] text-xs font-bold hover:opacity-90"
-          >
-            <Camera className="w-4 h-4" /> Scanner QR (Caméra)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCustomersList((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F0D0A] border border-[#C59A4A]/40 text-xs font-semibold text-[#E8D8B8] hover:border-[#C59A4A]"
+            >
+              Inscrits : <strong className="text-[#C59A4A]">{customers.length}</strong>{" "}
+              {showCustomersList ? "▲" : "▼"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScannerMode({ kind: "lookup" })}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] text-xs font-bold hover:opacity-90"
+            >
+              <Camera className="w-4 h-4" /> Scanner QR (Caméra)
+            </button>
+          </div>
         </div>
+
+        {/* Liste complète des clients inscrits (Admin & Staff) */}
+        {showCustomersList && (
+          <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3 space-y-2 max-h-72 overflow-y-auto">
+            {customers.length === 0 ? (
+              <p className="text-xs text-[#E8D8B8]/45 text-center py-4">
+                Aucun client inscrit pour le moment.
+              </p>
+            ) : (
+              customers
+                .slice()
+                .sort((a, b) => (a.memberNumber ?? 0) - (b.memberNumber ?? 0))
+                .map((c, idx) => (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-[#1a1614] border border-[#4A2C20]/50 rounded-xl px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-[#E8D8B8] truncate">
+                        <span className="text-[#C59A4A] font-mono mr-1.5">
+                          {formatMemberNumber(c.memberNumber, idx + 1)}
+                        </span>
+                        {c.name}
+                      </p>
+                      <p className="text-[11px] text-[#E8D8B8]/60 truncate">
+                        {c.phone} · {c.email} ·{" "}
+                        <span className="font-mono text-[#C59A4A]/80">{c.qrCodeToken}</span>
+                      </p>
+                      {(c.referralsCount || c.referredByCode) && (
+                        <p className="text-[10px] text-emerald-400">
+                          {c.referralsCount ? `Parrainages : ${c.referralsCount} (+${c.referralPointsEarned ?? 0} pts)` : ""}
+                          {c.referralsCount && c.referredByCode ? " · " : ""}
+                          {c.referredByCode ? `Invité par ${c.referredByCode}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <span className="font-bold text-[#C59A4A]">{c.points} pts</span>
+                      <button
+                        type="button"
+                        disabled={sendingResetId === c.id}
+                        onClick={() => void handleSendPasswordReset(c)}
+                        title="Renvoyer un mot de passe temporaire en 1 clic"
+                        className="px-2 py-1 rounded-lg bg-amber-950/50 border border-amber-700/40 text-[11px] text-amber-200 hover:bg-amber-900/60 disabled:opacity-40 inline-flex items-center gap-1"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        {sendingResetId === c.id ? "…" : "MDP"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void performLookup(c.qrCodeToken)}
+                        className="px-2.5 py-1 rounded-lg bg-[#4A2C20]/60 text-[11px] text-[#E8D8B8] hover:bg-[#C59A4A] hover:text-[#171310]"
+                      >
+                        Fiche
+                      </button>
+                    </div>
+                  </div>
+                ))
+            )}
+          </div>
+        )}
 
         <form
           onSubmit={(e) => {
@@ -377,7 +507,7 @@ export default function OrdersAdmin() {
         >
           <input
             type="text"
-            placeholder="Coller token QR (LC-VIP-...), JSON du QR, email ou téléphone..."
+            placeholder="Rechercher par nom, #011020260001, téléphone, email ou token QR..."
             value={lookupQuery}
             onChange={(e) => setLookupQuery(e.target.value)}
             className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
@@ -391,6 +521,76 @@ export default function OrdersAdmin() {
           </button>
         </form>
 
+        {/* Suggestions instantanées pendant la saisie dans la barre de recherche */}
+        {lookupQuery.trim().length > 0 &&
+          (!lookupCustomer ||
+            lookupQuery.trim().toLowerCase() !== lookupCustomer.qrCodeToken.toLowerCase()) && (() => {
+            const ql = lookupQuery.trim().toLowerCase();
+            const matches = customers
+              .filter(
+                (c) =>
+                  c.name.toLowerCase().includes(ql) ||
+                  c.phone.toLowerCase().includes(ql) ||
+                  c.email.toLowerCase().includes(ql) ||
+                  c.qrCodeToken.toLowerCase().includes(ql) ||
+                  formatMemberNumber(c.memberNumber).toLowerCase().includes(ql),
+              )
+              .slice(0, 6);
+            if (matches.length === 0) return null;
+            return (
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl divide-y divide-[#4A2C20]/40 overflow-hidden">
+                {matches.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => void performLookup(m.qrCodeToken)}
+                    className="w-full text-left px-3 py-2 text-xs hover:bg-[#4A2C20]/30 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate text-[#E8D8B8]">
+                      <span className="font-mono text-[#C59A4A] mr-1.5">
+                        {formatMemberNumber(m.memberNumber)}
+                      </span>
+                      {m.name} · <span className="text-[#E8D8B8]/55">{m.phone}</span>
+                    </span>
+                    <span className="font-bold text-[#C59A4A] flex-shrink-0">{m.points} pts</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+
+        {/* Confirmation d'envoi de mot de passe temporaire (avec copie WhatsApp secours) */}
+        {lastResetResult && (
+          <div className="bg-amber-950/40 border border-amber-600/50 rounded-xl p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="text-amber-200">
+              🔑 Mot de passe temporaire envoyé à <strong>{lastResetResult.name}</strong> (
+              {lastResetResult.email}) :{" "}
+              <code className="font-mono font-bold text-[#C59A4A]">
+                {lastResetResult.tempPassword}
+              </code>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href={`https://wa.me/${lastResetResult.phone.replace(/\D/g, "")}?text=${encodeURIComponent(
+                  `Bonjour ${lastResetResult.name}, voici votre mot de passe temporaire pour accéder à votre espace client La Cachette (https://lacachette-nu.vercel.app/client) : ${lastResetResult.tempPassword}`,
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-lg bg-emerald-700/40 border border-emerald-500/40 text-emerald-200 font-semibold"
+              >
+                Envoyer WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => setLastResetResult(null)}
+                className="text-amber-200/70 hover:text-amber-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Fiche instantanée du client scanné */}
         {lookupCustomer && (
           <div className="bg-[#0F0D0A] border border-[#C59A4A]/45 rounded-xl p-4 space-y-3">
@@ -398,9 +598,9 @@ export default function OrdersAdmin() {
               <div>
                 <p className="text-base font-bold text-[#E8D8B8]">
                   {lookupCustomer.name}{" "}
-                  {lookupCustomer.memberNumber
-                    ? `· #${String(lookupCustomer.memberNumber).padStart(4, "0")}`
-                    : ""}
+                  <span className="text-[#C59A4A] font-mono text-sm">
+                    {formatMemberNumber(lookupCustomer.memberNumber)}
+                  </span>
                 </p>
                 <p className="text-xs text-[#E8D8B8]/60">
                   {lookupCustomer.phone} · {lookupCustomer.email}
@@ -468,6 +668,15 @@ export default function OrdersAdmin() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/40 text-xs font-semibold text-[#C59A4A] hover:bg-[#C59A4A]/30"
               >
                 <QrCode className="w-3.5 h-3.5" /> Pré-remplir nouvelle commande
+              </button>
+              <button
+                type="button"
+                disabled={sendingResetId === lookupCustomer.id}
+                onClick={() => void handleSendPasswordReset(lookupCustomer)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-950/50 border border-amber-700/40 text-xs font-semibold text-amber-200 hover:bg-amber-900/60 disabled:opacity-40"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {sendingResetId === lookupCustomer.id ? "Envoi…" : "Renvoyer MDP (1 clic)"}
               </button>
               <button
                 type="button"

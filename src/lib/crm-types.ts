@@ -184,6 +184,24 @@ export interface CustomerAccount {
   totalSpentFcfa: number;
   createdAt: string;
   rewardsClaimed: CustomerReward[];
+  referredByCode?: string;
+  referredByCustomerId?: string;
+  referralRewarded?: boolean;
+  referralPointsEarned?: number;
+  referralsCount?: number;
+  resetOtpHash?: string;
+  resetOtpExpiresAt?: string;
+}
+
+/**
+ * Formate le numéro unique client au format #011020260001, #011020260002...
+ */
+export function formatMemberNumber(memberNumber?: number, fallbackSeq = 1): string {
+  const n = typeof memberNumber === "number" && memberNumber > 0 ? memberNumber : fallbackSeq;
+  if (n >= 1_000_000_000) {
+    return `#${String(n).padStart(12, "0")}`;
+  }
+  return `#01102026${String(n).padStart(4, "0")}`;
 }
 
 export type OrderStatus =
