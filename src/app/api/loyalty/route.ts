@@ -461,11 +461,20 @@ export async function POST(request: NextRequest) {
 
     const nextStatus: OrderStatus = parsed.data.status;
     const now = new Date().toISOString();
-    const shouldCreditPoints = nextStatus === "payée" && order.status !== "payée";
+    // Double-check anti-doublon de points : jamais crédités deux fois
+    const shouldCreditPoints =
+      nextStatus === "payée" && order.status !== "payée" && !order.pointsCreditedAt;
 
     const nextOrders = crm.loyaltyOrders.map((o) =>
       o.id === order.id
-        ? { ...o, status: nextStatus, paidAt: shouldCreditPoints ? now : o.paidAt }
+        ? {
+            ...o,
+            status: nextStatus,
+            paidAt: shouldCreditPoints ? now : o.paidAt,
+            verifiedBy: shouldCreditPoints ? session.name : o.verifiedBy,
+            verifiedAt: shouldCreditPoints ? now : o.verifiedAt,
+            pointsCreditedAt: shouldCreditPoints ? now : o.pointsCreditedAt,
+          }
         : o,
     );
 
@@ -540,13 +549,25 @@ export async function POST(request: NextRequest) {
 
     const order = crm.loyaltyOrders.find((o) => o.id === parsed.data.orderId);
     if (!order) return NextResponse.json({ error: "Commande introuvable" }, { status: 404 });
-    if (order.status === "payée") {
-      return NextResponse.json({ error: "Commande déjà marquée payée" }, { status: 400 });
+    if (order.status === "payée" || order.pointsCreditedAt) {
+      return NextResponse.json(
+        { error: "Double check : cette commande est déjà payée et ses points ont déjà été crédités." },
+        { status: 400 },
+      );
     }
 
     const now = new Date().toISOString();
     const nextOrders = crm.loyaltyOrders.map((o) =>
-      o.id === order.id ? { ...o, status: "payée" as const, paidAt: now } : o,
+      o.id === order.id
+        ? {
+            ...o,
+            status: "payée" as const,
+            paidAt: now,
+            verifiedBy: session.name,
+            verifiedAt: now,
+            pointsCreditedAt: now,
+          }
+        : o,
     );
 
     const nextCustomers = crm.customers.map((c) => {
@@ -573,6 +594,100 @@ export async function POST(request: NextRequest) {
       customers: nextCustomers,
     });
     return NextResponse.json({ data: updated });
+  }
+
+  if (action === "manual_qr_order") {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: "Accès staff requis" }, { status: 403 });
+
+    const manualSchema = z.object({
+      qrInput: z.string().trim().min(3, "Token QR requis"),
+      amountFcfa: z.number().int().min(500, "Montant minimum 500 FCFA"),
+      itemsSummary: z.string().trim().min(2, "Description requise").max(300),
+      receiptRef: z.string().trim().max(80).optional().default(""),
+    });
+    const parsed = manualSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+
+    // Extraire le token si le staff colle le JSON brut du QR code
+    let tokenToFind = parsed.data.qrInput.trim();
+    if (tokenToFind.startsWith("{")) {
+      try {
+        const obj = JSON.parse(tokenToFind) as { token?: string };
+        if (typeof obj.token === "string") tokenToFind = obj.token.trim();
+      } catch {
+        // garde la valeur brute
+      }
+    }
+
+    const customer = crm.customers.find(
+      (c) =>
+        c.qrCodeToken.toLowerCase() === tokenToFind.toLowerCase() ||
+        c.phone.replace(/\D/g, "") === tokenToFind.replace(/\D/g, ""),
+    );
+    if (!customer) {
+      return NextResponse.json(
+        { error: "Client introuvable pour ce QR Code / téléphone." },
+        { status: 404 },
+      );
+    }
+
+    const cleanRef = parsed.data.receiptRef.trim().toUpperCase();
+    if (
+      cleanRef &&
+      crm.loyaltyOrders.some((o) => (o.receiptRef ?? "").toUpperCase() === cleanRef)
+    ) {
+      return NextResponse.json(
+        { error: `Double check : le ticket ${cleanRef} a déjà été rattaché.` },
+        { status: 409 },
+      );
+    }
+
+    const now = new Date().toISOString();
+    const pointsEarned = Math.max(1, Math.floor(parsed.data.amountFcfa / 1000));
+    const newOrder: LoyaltyOrder = {
+      id: `ord-${crypto.randomUUID().slice(0, 8)}`,
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      deliveryMode: "Sur place",
+      paymentMethod: "Espèces en caisse",
+      amountFcfa: parsed.data.amountFcfa,
+      itemsSummary: parsed.data.itemsSummary,
+      pointsEarned,
+      status: "payée",
+      createdAt: now,
+      paidAt: now,
+      verifiedBy: session.name,
+      verifiedAt: now,
+      pointsCreditedAt: now,
+      receiptRef: cleanRef || undefined,
+      attachedManually: true,
+      supportNotes: [],
+    };
+
+    const nextCustomers = crm.customers.map((c) =>
+      c.id === customer.id
+        ? {
+            ...c,
+            points: c.points + pointsEarned,
+            totalPointsEarned: (c.totalPointsEarned ?? c.points) + pointsEarned,
+            totalSpentFcfa: c.totalSpentFcfa + parsed.data.amountFcfa,
+          }
+        : c,
+    );
+
+    const updated = await saveCrmData({
+      ...crm,
+      loyaltyOrders: [newOrder, ...crm.loyaltyOrders],
+      customers: nextCustomers,
+    });
+    return NextResponse.json({ order: newOrder, orders: updated.loyaltyOrders }, { status: 201 });
   }
 
   return NextResponse.json({ error: "Action inconnue" }, { status: 400 });

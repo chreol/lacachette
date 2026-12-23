@@ -11,6 +11,8 @@ import {
   ImageIcon,
   Hash,
   MessageSquare,
+  QrCode,
+  ShieldCheck,
 } from "lucide-react";
 import type { LoyaltyOrder, OrderStatus } from "@/lib/crm-types";
 
@@ -30,6 +32,11 @@ export default function OrdersAdmin() {
   const [replyByOrder, setReplyByOrder] = useState<Record<string, string>>({});
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [qrInput, setQrInput] = useState("");
+  const [qrAmount, setQrAmount] = useState("");
+  const [qrSummary, setQrSummary] = useState("");
+  const [qrReceiptRef, setQrReceiptRef] = useState("");
+  const [qrSubmitting, setQrSubmitting] = useState(false);
 
   const loadOrders = useCallback(async () => {
     try {
@@ -67,6 +74,12 @@ export default function OrdersAdmin() {
   }, [loadOrders]);
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
+    if (status === "payée") {
+      const ok = window.confirm(
+        "Double check : confirmez-vous la réception effective du paiement pour créditer les points fidélité ?",
+      );
+      if (!ok) return;
+    }
     const res = await fetch("/api/loyalty", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -102,6 +115,50 @@ export default function OrdersAdmin() {
     }
   };
 
+  const handleManualQrAttach = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!qrInput.trim() || !qrAmount || !qrSummary.trim()) return;
+    const confirmed = window.confirm(
+      `Double check : rattacher ${Number(qrAmount).toLocaleString("fr-FR")} FCFA (${qrSummary.trim()}) au client "${qrInput.trim()}" et créditer les points immédiatement ?`,
+    );
+    if (!confirmed) return;
+
+    setQrSubmitting(true);
+    try {
+      const res = await fetch("/api/loyalty", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "manual_qr_order",
+          qrInput: qrInput.trim(),
+          amountFcfa: Number(qrAmount),
+          itemsSummary: qrSummary.trim(),
+          receiptRef: qrReceiptRef.trim(),
+        }),
+      });
+      const json = (await res.json()) as {
+        order?: LoyaltyOrder;
+        orders?: LoyaltyOrder[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setToast(json.error ?? "Impossible de rattacher le ticket.");
+        return;
+      }
+      if (json.orders) setOrders(json.orders);
+      setQrInput("");
+      setQrAmount("");
+      setQrSummary("");
+      setQrReceiptRef("");
+      setToast(
+        `Ticket rattaché à ${json.order?.customerName ?? "client"} (+${json.order?.pointsEarned ?? 0} pts crédités, vérifié).`,
+      );
+      setTimeout(() => setToast(null), 5000);
+    } finally {
+      setQrSubmitting(false);
+    }
+  };
+
   const filtered = orders.filter((o) => statusFilter === "all" || o.status === statusFilter);
 
   if (loading) {
@@ -115,6 +172,58 @@ export default function OrdersAdmin() {
           {toast}
         </div>
       )}
+
+      {/* Rattachement manuel par QR Code VIP / téléphone (Double Check) */}
+      <form
+        onSubmit={(e) => void handleManualQrAttach(e)}
+        className="bg-[#1a1614] border border-[#C59A4A]/35 rounded-2xl p-4 space-y-3"
+      >
+        <div className="flex items-center gap-2 text-[#C59A4A] text-xs font-bold uppercase tracking-wider">
+          <QrCode className="w-4 h-4" /> Rattachement QR Fidélité (Double Check anti-fraude)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          <input
+            type="text"
+            required
+            placeholder="Token QR (LC-VIP-...) ou Téléphone"
+            value={qrInput}
+            onChange={(e) => setQrInput(e.target.value)}
+            className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <input
+            type="number"
+            min={500}
+            required
+            placeholder="Montant FCFA"
+            value={qrAmount}
+            onChange={(e) => setQrAmount(e.target.value)}
+            className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <input
+            type="text"
+            required
+            placeholder="Résumé (ex: 1x Ndolé, 2x Jus)"
+            value={qrSummary}
+            onChange={(e) => setQrSummary(e.target.value)}
+            className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <input
+            type="text"
+            placeholder="N° Ticket (anti-doublon, opt.)"
+            value={qrReceiptRef}
+            onChange={(e) => setQrReceiptRef(e.target.value)}
+            className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={qrSubmitting}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold disabled:opacity-50"
+        >
+          <ShieldCheck className="w-4 h-4" />
+          {qrSubmitting ? "Validation…" : "Vérifier & créditer les points"}
+        </button>
+      </form>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -210,6 +319,14 @@ export default function OrdersAdmin() {
                 )}
                 {o.promoCode && (
                   <p className="text-[#C59A4A]">Code promo : {o.promoCode}</p>
+                )}
+                {o.verifiedBy && (
+                  <p className="text-emerald-300 inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Vérifié par {o.verifiedBy}
+                    {o.receiptRef ? ` · Ticket ${o.receiptRef}` : ""}
+                    {o.attachedManually ? " (rattachement manuel QR)" : ""}
+                  </p>
                 )}
                 {o.iwopayOrderNumber && (
                   <p className="text-emerald-300 inline-flex items-center gap-1">

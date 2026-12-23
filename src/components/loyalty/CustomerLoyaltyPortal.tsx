@@ -138,6 +138,12 @@ export default function CustomerLoyaltyPortal({
   const [resGuests, setResGuests] = useState(2);
   const [resSpace, setResSpace] = useState<"terrasse" | "salle" | "vip" | "privatisation-vip">("salle");
   const [resMessage, setResMessage] = useState("");
+  const [resRemind2h, setResRemind2h] = useState(true);
+  const [resSlots, setResSlots] = useState<
+    { time: string; status: "available" | "limited" | "full"; remainingCapacity: number; totalCapacity: number }[]
+  >([]);
+  const [resSlotsLoading, setResSlotsLoading] = useState(false);
+  const [resSlotsRefreshKey, setResSlotsRefreshKey] = useState(0);
   const [resSubmitting, setResSubmitting] = useState(false);
   const [transportZoneId, setTransportZoneId] = useState<string>("ekie");
   const [iwopayOperator, setIwopayOperator] = useState<"om" | "momo">("om");
@@ -370,6 +376,56 @@ export default function CustomerLoyaltyPortal({
     }
   };
 
+  useEffect(() => {
+    if (portalTab !== "reserve" || !resDate) return;
+    let active = true;
+    const loadSlots = async () => {
+      try {
+        const res = await fetch(
+          `/api/availability?date=${encodeURIComponent(resDate)}&space=${encodeURIComponent(resSpace)}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) {
+          if (active) setResSlots([]);
+          return;
+        }
+        const json = (await res.json()) as {
+          slots?: {
+            time: string;
+            status: "available" | "limited" | "full";
+            remainingCapacity: number;
+            totalCapacity: number;
+          }[];
+        };
+        if (!active) return;
+        const nextSlots = Array.isArray(json.slots) ? json.slots : [];
+        setResSlots(nextSlots);
+        const firstOpen = nextSlots.find(
+          (s) => s.status !== "full" && s.remainingCapacity >= resGuests,
+        );
+        if (firstOpen) {
+          setResTime((prev) =>
+            nextSlots.some((s) => s.time === prev && s.status !== "full" && s.remainingCapacity >= resGuests)
+              ? prev
+              : firstOpen.time,
+          );
+        }
+      } catch {
+        if (active) setResSlots([]);
+      } finally {
+        if (active) setResSlotsLoading(false);
+      }
+    };
+    const raf = requestAnimationFrame(() => {
+      if (active) setResSlotsLoading(true);
+    });
+    void loadSlots();
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [portalTab, resDate, resSpace, resGuests, resSlotsRefreshKey]);
+
   const handleClientReservation = async (e: FormEvent) => {
     e.preventDefault();
     if (!customer) return;
@@ -389,6 +445,7 @@ export default function CustomerLoyaltyPortal({
           guests: resGuests,
           space: resSpace,
           message: resMessage.trim() || undefined,
+          remindEmail2h: resRemind2h,
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -396,8 +453,13 @@ export default function CustomerLoyaltyPortal({
         setError(json.error ?? "Impossible d'enregistrer la réservation.");
         return;
       }
-      setNotice("Réservation de table/salon enregistrée ! Vous recevrez une confirmation.");
+      setNotice(
+        resRemind2h
+          ? "Réservation enregistrée ! Un email de rappel vous sera envoyé 2 heures avant votre rendez-vous."
+          : "Réservation de table/salon enregistrée ! Vous recevrez une confirmation.",
+      );
       setResMessage("");
+      setResSlotsRefreshKey((k) => k + 1);
     } catch {
       setError("Erreur réseau lors de la réservation.");
     } finally {
@@ -870,18 +932,9 @@ export default function CustomerLoyaltyPortal({
               <input
                 type="date"
                 required
+                min={new Date().toISOString().slice(0, 10)}
                 value={resDate}
                 onChange={(e) => setResDate(e.target.value)}
-                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Heure souhaitée</label>
-              <input
-                type="time"
-                required
-                value={resTime}
-                onChange={(e) => setResTime(e.target.value)}
                 className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
               />
             </div>
@@ -889,9 +942,12 @@ export default function CustomerLoyaltyPortal({
               <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Espace / Salon</label>
               <select
                 value={resSpace}
-                onChange={(e) =>
-                  setResSpace(e.target.value as "terrasse" | "salle" | "vip" | "privatisation-vip")
-                }
+                onChange={(e) => {
+                  const next = e.target.value as "terrasse" | "salle" | "vip" | "privatisation-vip";
+                  const maxMap = { salle: 20, terrasse: 15, vip: 4, "privatisation-vip": 2 };
+                  setResSpace(next);
+                  setResGuests((g) => Math.min(g, maxMap[next]));
+                }}
                 className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
               >
                 <option value="salle">Salle Principale (max 20 pers.)</option>
@@ -905,14 +961,77 @@ export default function CustomerLoyaltyPortal({
               <input
                 type="number"
                 min={1}
-                max={20}
+                max={resSpace === "salle" ? 20 : resSpace === "terrasse" ? 15 : resSpace === "vip" ? 4 : 2}
                 required
                 value={resGuests}
-                onChange={(e) => setResGuests(Math.max(1, Number(e.target.value) || 1))}
+                onChange={(e) => {
+                  const max =
+                    resSpace === "salle" ? 20 : resSpace === "terrasse" ? 15 : resSpace === "vip" ? 4 : 2;
+                  setResGuests(Math.max(1, Math.min(max, Number(e.target.value) || 1)));
+                }}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Heure souhaitée</label>
+              <input
+                type="time"
+                required
+                value={resTime}
+                onChange={(e) => setResTime(e.target.value)}
                 className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8]"
               />
             </div>
           </div>
+
+          {/* Créneaux synchronisés en temps réel */}
+          <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Créneaux disponibles ({resDate})
+              </span>
+              {resSlotsLoading && (
+                <span className="text-[10px] text-[#E8D8B8]/50">Synchronisation…</span>
+              )}
+            </div>
+            {resSlots.length === 0 ? (
+              <p className="text-xs text-[#E8D8B8]/50">
+                {resSlotsLoading
+                  ? "Chargement des créneaux…"
+                  : "Aucun créneau renvoyé — choisissez votre heure ci-dessus (la disponibilité et les doublons seront vérifiés à l'envoi)."}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {resSlots.map((slot) => {
+                  const disabled = slot.status === "full" || slot.remainingCapacity < resGuests;
+                  const selected = resTime === slot.time;
+                  return (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setResTime(slot.time)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        selected
+                          ? "bg-[#C59A4A] text-[#171310] border-[#C59A4A]"
+                          : disabled
+                            ? "bg-[#1a1614] text-[#E8D8B8]/25 border-[#4A2C20]/30 cursor-not-allowed line-through"
+                            : slot.status === "limited"
+                              ? "bg-amber-950/40 text-amber-200 border-amber-700/50 hover:border-[#C59A4A]"
+                              : "bg-[#1a1614] text-[#E8D8B8] border-[#4A2C20]/70 hover:border-[#C59A4A]"
+                      }`}
+                    >
+                      {slot.time}
+                      <span className="ml-1 text-[10px] opacity-75">
+                        ({slot.remainingCapacity} pl.)
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <textarea
             rows={2}
             placeholder="Demande spéciale (anniversaire, table calme...)"
@@ -920,6 +1039,19 @@ export default function CustomerLoyaltyPortal({
             onChange={(e) => setResMessage(e.target.value)}
             className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8]"
           />
+
+          {/* Opt-in alerte email 2h avant */}
+          <label className="flex items-start gap-2.5 bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-xl px-3.5 py-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={resRemind2h}
+              onChange={(e) => setResRemind2h(e.target.checked)}
+              className="mt-0.5 accent-[#C59A4A]"
+            />
+            <span className="text-xs text-[#E8D8B8]/85">
+              Oui, je souhaite être <strong>alerté par email 2 heures avant</strong> l&apos;heure de ma réservation ({customer.email}).
+            </span>
+          </label>
           <button
             type="submit"
             disabled={resSubmitting}

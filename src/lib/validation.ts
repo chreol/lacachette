@@ -39,6 +39,7 @@ export const reservationInputSchema = z.object({
     .max(1000)
     .optional()
     .refine((value) => !value || !/[<>]/.test(value), "Message invalide"),
+  remindEmail2h: z.boolean().optional(),
 }).superRefine((data, ctx) => {
   if (/^(qa|test)\b/i.test(data.name)) {
     ctx.addIssue({

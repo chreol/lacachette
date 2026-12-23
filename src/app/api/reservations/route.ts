@@ -12,6 +12,7 @@ import { buildRestaurantWhatsAppLink, buildWhatsAppLink } from "@/lib/whatsapp";
 import { isClosedDate } from "@/lib/opening-hours";
 import { getSiteContent } from "@/lib/site-content";
 import { SITE_URL } from "@/lib/site";
+import { setReservationReminderOptIn } from "@/lib/reservation-reminders";
 
 export async function POST(request: NextRequest) {
   let body: unknown;
@@ -37,7 +38,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Le restaurant est fermé ce jour-là." }, { status: 409 });
   }
 
-  // 1. Check availability
+  // 1. Check availability (capacité de la zone sur ce créneau)
   const available = await isSlotAvailable(data.date, data.time, data.space, data.guests);
   if (!available) {
     return NextResponse.json(
@@ -46,12 +47,40 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // 2. Anti-doublon : même personne (téléphone ou email) sur la même date & même créneau
+  const phoneDigits = data.phone.replace(/\D/g, "");
+  const normalizedEmail = data.email?.trim().toLowerCase() ?? "";
+  const sameSlotReservations = await prisma.reservation.findMany({
+    where: {
+      date: data.date,
+      time: data.time,
+      status: { not: "CANCELLED" },
+    },
+    select: { phone: true, email: true },
+  });
+  const isDuplicateForPerson = sameSlotReservations.some((row) => {
+    const rowDigits = row.phone.replace(/\D/g, "");
+    const rowEmail = row.email?.trim().toLowerCase() ?? "";
+    return (
+      (phoneDigits.length >= 8 && rowDigits === phoneDigits) ||
+      (normalizedEmail !== "" && rowEmail === normalizedEmail)
+    );
+  });
+  if (isDuplicateForPerson) {
+    return NextResponse.json(
+      {
+        error:
+          "Vous avez déjà une réservation enregistrée pour cette date et ce créneau.",
+      },
+      { status: 409 },
+    );
+  }
+
   const since = new Date(Date.now() - 10 * 60 * 1000);
   const recent = await prisma.reservation.findMany({
     where: { createdAt: { gte: since } },
     select: { phone: true },
   });
-  const phoneDigits = data.phone.replace(/\D/g, "");
   if (recent.some((row) => row.phone.replace(/\D/g, "") === phoneDigits)) {
     return NextResponse.json(
       { error: "Une demande vient déjà d'être envoyée avec ce numéro. Réessayez dans quelques minutes." },
@@ -71,6 +100,10 @@ export async function POST(request: NextRequest) {
       message: data.message,
     },
   });
+
+  if (typeof data.remindEmail2h === "boolean") {
+    await setReservationReminderOptIn(reservation.id, data.remindEmail2h);
+  }
 
   const whatsappMsg = `Bonjour ${data.name}, votre réservation à La Cachette du ${data.date} à ${data.time} a bien été enregistrée. Notre équipe vous contactera très prochainement. À bientôt !`;
   const whatsappLink = buildWhatsAppLink(data.phone, whatsappMsg);

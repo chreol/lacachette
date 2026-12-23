@@ -229,6 +229,11 @@ export interface LoyaltyOrder {
   status: OrderStatus;
   createdAt: string;
   paidAt?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  pointsCreditedAt?: string;
+  receiptRef?: string;
+  attachedManually?: boolean;
   supportNotes?: OrderSupportNote[];
 }
 
