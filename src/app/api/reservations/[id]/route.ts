@@ -7,6 +7,15 @@ import { sendEmail } from "@/lib/email";
 import { buildWhatsAppLink } from "@/lib/whatsapp";
 import { buildStatusUpdateClientEmail } from "@/lib/email-templates";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
+import { getReservationPolicies, saveReservationPolicyMeta } from "@/lib/reservation-reminders";
+import {
+  RESERVATION_FREE_MODIFICATION_HOURS,
+  RESERVATION_MAX_RESCHEDULES,
+  computeEndTime,
+  getSpaceDeposit,
+  parseYaoundeDateTimeMs,
+} from "@/lib/reservation-policy";
+import { generateReservationPolicyPdfBase64 } from "@/lib/reservation-policy-pdf";
 
 export async function PATCH(
   request: NextRequest,
@@ -40,6 +49,33 @@ export async function PATCH(
   }
 
   const { status, statusNote, date, time } = parsed.data;
+  const policies = await getReservationPolicies();
+  const currentPolicy = policies[id];
+  const spaceKey = fromPrismaSpaceChoice(existing.space);
+  const depositAmountFcfa = currentPolicy?.depositAmountFcfa ?? getSpaceDeposit(spaceKey);
+  const isReschedule = (date && date !== existing.date) || (time && time !== existing.time);
+  const currentRescheduleCount = currentPolicy?.rescheduleCount ?? 0;
+
+  if (isReschedule) {
+    const existingMs = parseYaoundeDateTimeMs(existing.date, existing.time);
+    const hoursBefore = existingMs ? (existingMs - Date.now()) / (1000 * 60 * 60) : 999;
+    if (currentRescheduleCount >= RESERVATION_MAX_RESCHEDULES) {
+      return NextResponse.json(
+        {
+          error: `Limite atteinte : cette réservation a déjà été reportée ${RESERVATION_MAX_RESCHEDULES} fois.`,
+        },
+        { status: 400 },
+      );
+    }
+    if (hoursBefore < RESERVATION_FREE_MODIFICATION_HOURS) {
+      return NextResponse.json(
+        {
+          error: `Modification impossible à moins de ${RESERVATION_FREE_MODIFICATION_HOURS}h de l'échéance selon la charte.`,
+        },
+        { status: 400 },
+      );
+    }
+  }
 
   const updated = await prisma.reservation.update({
     where: { id },
@@ -50,6 +86,14 @@ export async function PATCH(
       ...(time ? { time } : {}),
     },
   });
+
+  if (isReschedule) {
+    await saveReservationPolicyMeta(id, {
+      depositAmountFcfa,
+      endTime: computeEndTime(updated.time),
+      rescheduleCount: currentRescheduleCount + 1,
+    });
+  }
 
   const statusLabel = statusLabels[status] ?? status;
   let whatsappLink: string | null = null;
@@ -134,4 +178,83 @@ export async function DELETE(
   } catch {
     return NextResponse.json({ error: "Réservation introuvable" }, { status: 404 });
   }
+}
+
+export async function POST(
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Non authentifié" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const existing = await prisma.reservation.findUnique({ where: { id } });
+  if (!existing) {
+    return NextResponse.json({ error: "Réservation introuvable" }, { status: 404 });
+  }
+  if (!existing.email) {
+    return NextResponse.json(
+      { error: "Aucun email renseigné pour cette réservation — utilisez WhatsApp." },
+      { status: 400 },
+    );
+  }
+
+  const policies = await getReservationPolicies();
+  const policy = policies[id];
+  const spaceKey = fromPrismaSpaceChoice(existing.space);
+  const spaceLabel = spaceLabels[spaceKey] ?? spaceKey;
+  const depositAmountFcfa = policy?.depositAmountFcfa ?? getSpaceDeposit(spaceKey);
+  const endTime = computeEndTime(existing.time);
+
+  const pdfBase64 = generateReservationPolicyPdfBase64({
+    reservationId: existing.id,
+    name: existing.name,
+    phone: existing.phone,
+    email: existing.email,
+    date: existing.date,
+    time: existing.time,
+    guests: existing.guests,
+    spaceLabel,
+    depositAmountFcfa,
+    depositPaymentMethod: policy?.depositPaymentMethod,
+    conditionsAcceptedAt: policy?.conditionsAcceptedAt,
+  });
+
+  await sendEmail({
+    to: [{ email: existing.email, name: existing.name }],
+    subject: `Rappel des conditions de réservation — La Cachette (${existing.date} ${existing.time})`,
+    html: `
+      <div style="font-family:sans-serif;background:#171310;color:#E8D8B8;padding:28px;border-radius:12px;max-width:560px;margin:0 auto;">
+        <h2 style="color:#C59A4A;margin-top:0;">Rappel des conditions VIP — LA CACHETTE</h2>
+        <p>Bonjour <strong>${escapeTelegramHtml(existing.name)}</strong>,</p>
+        <p>Pour que votre expérience soit parfaite le <strong>${existing.date}</strong> de <strong>${existing.time} à ${endTime}</strong> (${spaceLabel}), voici l'essentiel :</p>
+        <ul style="line-height:1.8;">
+          <li><strong>Acompte :</strong> ${depositAmountFcfa.toLocaleString("fr-FR")} FCFA (non remboursable).</li>
+          <li><strong>Tolérance d'arrivée :</strong> +30 min max (100 % conservé). Entre +31 et +60 min : 50 % consommable sur place. Au-delà de +60 min : réinitialisé.</li>
+          <li><strong>Durée incluse :</strong> 4 heures (extensible sous condition de consommation).</li>
+          <li><strong>Report :</strong> 1 modification possible en nous contactant au moins 4h avant (selon disponibilité).</li>
+        </ul>
+        <p style="font-size:12px;color:#C59A4A;">La charte complète PDF est jointe à cet email.</p>
+      </div>
+    `,
+    attachments: [
+      {
+        name: `Charte-Reservation-La-Cachette-${existing.id.slice(0, 8)}.pdf`,
+        content: pdfBase64,
+      },
+    ],
+  });
+
+  await saveReservationPolicyMeta(id, {
+    depositAmountFcfa,
+    endTime,
+    lastRemindedAt: new Date().toISOString(),
+  });
+
+  return NextResponse.json({
+    ok: true,
+    message: `Charte PDF envoyée à ${existing.email}.`,
+  });
 }

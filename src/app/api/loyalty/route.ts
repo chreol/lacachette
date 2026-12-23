@@ -6,6 +6,7 @@ import { hashPassword, verifyPassword } from "@/lib/auth";
 import { getSession } from "@/lib/session";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
 import { escapeHtml, sendEmail } from "@/lib/email";
+import { vipRegistrationEmail } from "@/lib/email-templates";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import {
   LOYALTY_TIERS,
@@ -333,22 +334,27 @@ export async function POST(request: NextRequest) {
     });
 
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
+    const qrPayload = JSON.stringify({
+      token: newCustomer.qrCodeToken,
+      uuid: newCustomer.uuid ?? newCustomer.id,
+      memberNumber: newCustomer.memberNumber,
+      name: newCustomer.name,
+      phone: newCustomer.phone,
+      email: newCustomer.email,
+      points: newCustomer.points,
+    });
+    const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&bgcolor=FFFFFF&color=171310&margin=8&data=${encodeURIComponent(qrPayload)}`;
+
     await sendEmail({
       to: [{ email: newCustomer.email, name: newCustomer.name }],
-      subject: `🎉 Bienvenue #${formattedNum} au Programme Fidélité La Cachette`,
-      html: `
-        <div style="font-family:sans-serif;background:#171310;color:#E8D8B8;padding:32px;border-radius:12px;">
-          <h1 style="color:#C59A4A;margin-top:0;">LA CACHETTE · Programme Fidélité</h1>
-          <p>Bonjour <strong>${escapeHtml(newCustomer.name)}</strong>,</p>
-          <p>Votre compte client <strong>#${formattedNum}</strong> (UUID : <code>${escapeHtml(uuid)}</code>) et votre carte QR VIP (<code>${escapeHtml(newCustomer.qrCodeToken)}</code>) ont bien été créés.</p>
-          <p>Cumulez des points à chaque commande marquée payée et débloquez des récompenses offertes !</p>
-          <p style="margin-top:24px;">
-            <a href="${siteUrl}/fidelite" style="background:#C59A4A;color:#171310;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold;">
-              Accéder à ma Carte QR
-            </a>
-          </p>
-        </div>
-      `,
+      subject: "Bienvenue chez LA CACHETTE – Votre carte VIP est prête !",
+      html: vipRegistrationEmail({
+        clientName: newCustomer.name,
+        registrationNumber: formattedNum,
+        qrCodeUrl,
+        qrToken: newCustomer.qrCodeToken,
+        siteUrl,
+      }),
     }).catch(() => {});
 
     // Rapport d'inscription au gérant (Email + Telegram)

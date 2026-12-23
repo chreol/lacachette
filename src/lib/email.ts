@@ -1,10 +1,17 @@
 const BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 
+export interface EmailAttachment {
+  name: string;
+  /** Contenu encodé en Base64 */
+  content: string;
+}
+
 export interface SendEmailInput {
   to: { email: string; name?: string }[];
   subject: string;
   html: string;
   replyTo?: string;
+  attachments?: EmailAttachment[];
 }
 
 /** Escape des valeurs utilisateur avant insertion dans un email HTML (anti-injection). */
@@ -40,6 +47,7 @@ export async function sendEmail(input: SendEmailInput): Promise<void> {
       subject: input.subject,
       htmlContent: input.html,
       ...(input.replyTo ? { replyTo: { email: input.replyTo } } : {}),
+      ...(input.attachments?.length ? { attachment: input.attachments } : {}),
     }),
   });
 

@@ -34,6 +34,7 @@ import {
   Eye,
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
+import ReservationPolicyCard from "@/components/ReservationPolicyCard";
 import {
   formatMemberNumber,
   type CustomerReward,
@@ -225,6 +226,10 @@ export default function CustomerLoyaltyPortal({
   const [resSpace, setResSpace] = useState<"terrasse" | "salle" | "vip" | "privatisation-vip">("salle");
   const [resMessage, setResMessage] = useState("");
   const [resRemind2h, setResRemind2h] = useState(true);
+  const [resConditionsAccepted, setResConditionsAccepted] = useState(false);
+  const [resDepositMethod, setResDepositMethod] = useState("À régler sur confirmation");
+  const [resDepositProof, setResDepositProof] = useState("");
+  const [resIwopayRef, setResIwopayRef] = useState("");
   const [resSlots, setResSlots] = useState<
     { time: string; status: "available" | "limited" | "full"; remainingCapacity: number; totalCapacity: number }[]
   >([]);
@@ -667,6 +672,10 @@ export default function CustomerLoyaltyPortal({
     if (!customer) return;
     setError(null);
     setNotice(null);
+    if (!resConditionsAccepted) {
+      setError("Veuillez accepter la charte de réservation et d'acompte pour continuer.");
+      return;
+    }
     setResSubmitting(true);
     try {
       const res = await fetch("/api/reservations", {
@@ -682,6 +691,10 @@ export default function CustomerLoyaltyPortal({
           space: resSpace,
           message: resMessage.trim() || undefined,
           remindEmail2h: resRemind2h,
+          conditionsAccepted: resConditionsAccepted,
+          depositPaymentMethod: resDepositMethod,
+          depositProofUrl: resDepositProof || undefined,
+          iwopayOrderNumber: resIwopayRef || undefined,
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -1563,9 +1576,23 @@ export default function CustomerLoyaltyPortal({
               Oui, je souhaite être <strong>alerté par email 2 heures avant</strong> l&apos;heure de ma réservation ({customer.email}).
             </span>
           </label>
+          {/* Charte d'acompte & conditions VIP obligatoires */}
+          <ReservationPolicyCard
+            space={resSpace}
+            time={resTime}
+            accepted={resConditionsAccepted}
+            onAcceptedChange={setResConditionsAccepted}
+            depositPaymentMethod={resDepositMethod}
+            onDepositPaymentMethodChange={setResDepositMethod}
+            depositProofUrl={resDepositProof}
+            onDepositProofChange={setResDepositProof}
+            iwopayOrderNumber={resIwopayRef}
+            onIwopayOrderNumberChange={setResIwopayRef}
+          />
+
           <button
             type="submit"
-            disabled={resSubmitting}
+            disabled={resSubmitting || !resConditionsAccepted}
             className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-50"
           >
             {resSubmitting ? "Envoi…" : "Confirmer ma réservation"}

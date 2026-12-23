@@ -8,6 +8,7 @@ import Image from 'next/image';
 import { liveEvents as fallbackEvents, ReservationForm, type LiveEvent } from '@/types/restaurant';
 import { addDaysYmd, isClosedDate, weekdayFromYmd, ymdInYaounde } from '@/lib/opening-hours';
 import WhatsAppPhoneField from '@/components/WhatsAppPhoneField';
+import ReservationPolicyCard from '@/components/ReservationPolicyCard';
 
 interface SlotAvailability {
   time: string;
@@ -161,16 +162,31 @@ export default function ReservationSection({ events = fallbackEvents }: { events
     setFormState(prev => ({ ...prev, time }));
   };
 
+  const [conditionsAccepted, setConditionsAccepted] = useState(false);
+  const [depositPaymentMethod, setDepositPaymentMethod] = useState('À régler sur confirmation');
+  const [depositProofUrl, setDepositProofUrl] = useState('');
+  const [iwopayOrderNumber, setIwopayOrderNumber] = useState('');
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!conditionsAccepted) {
+      setError("Veuillez accepter la charte de réservation et d'acompte pour continuer.");
+      return;
+    }
     setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/reservations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formState),
+        body: JSON.stringify({
+          ...formState,
+          conditionsAccepted,
+          depositPaymentMethod,
+          depositProofUrl: depositProofUrl || undefined,
+          iwopayOrderNumber: iwopayOrderNumber || undefined,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -525,6 +541,20 @@ export default function ReservationSection({ events = fallbackEvents }: { events
                   </motion.div>
                 )}
 
+                {/* Charte d'acompte & conditions VIP obligatoires */}
+                <ReservationPolicyCard
+                  space={formState.space}
+                  time={formState.time}
+                  accepted={conditionsAccepted}
+                  onAcceptedChange={setConditionsAccepted}
+                  depositPaymentMethod={depositPaymentMethod}
+                  onDepositPaymentMethodChange={setDepositPaymentMethod}
+                  depositProofUrl={depositProofUrl}
+                  onDepositProofChange={setDepositProofUrl}
+                  iwopayOrderNumber={iwopayOrderNumber}
+                  onIwopayOrderNumberChange={setIwopayOrderNumber}
+                />
+
                 {/* Error */}
                 {error && (
                   <p className="text-sm text-red-400 bg-red-950/30 border border-red-900/50 rounded-lg px-4 py-2">
@@ -535,7 +565,7 @@ export default function ReservationSection({ events = fallbackEvents }: { events
                 {/* Submit */}
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !conditionsAccepted}
                   className="w-full bg-[#C59A4A] text-[#171310] font-bold text-lg hover:bg-[#B86B32] rounded-lg py-4 transition-colors duration-300 flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   {isSubmitting ? (

@@ -40,6 +40,10 @@ export const reservationInputSchema = z.object({
     .optional()
     .refine((value) => !value || !/[<>]/.test(value), "Message invalide"),
   remindEmail2h: z.boolean().optional(),
+  conditionsAccepted: z.boolean().optional(),
+  depositPaymentMethod: z.string().trim().max(60).optional(),
+  depositProofUrl: z.string().max(1_500_000).optional(),
+  iwopayOrderNumber: z.string().trim().max(80).optional(),
 }).superRefine((data, ctx) => {
   if (/^(qa|test)\b/i.test(data.name)) {
     ctx.addIssue({

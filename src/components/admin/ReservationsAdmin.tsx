@@ -2,9 +2,17 @@
 
 import { useEffect, useState, useCallback } from "react";
 import Image from "next/image";
-import { RefreshCw, Search, Calendar, Clock, Users, MessageSquare, Phone, Mail, ChevronDown, Trash2, Copy } from "lucide-react";
+import { RefreshCw, Search, Calendar, Clock, Users, MessageSquare, Phone, Mail, ChevronDown, Trash2, Copy, ShieldAlert, Send } from "lucide-react";
 import { statusLabels, spaceLabels } from "@/lib/reservation-mapping";
 import { reservationStatusValues } from "@/lib/validation";
+import {
+  RESERVATION_MAX_RESCHEDULES,
+  buildStaffConditionsReminderMessage,
+  computeEndTime,
+  getSpaceDeposit,
+  parseYaoundeDateTimeMs,
+  type ReservationPolicyMeta,
+} from "@/lib/reservation-policy";
 
 interface Reservation {
   id: string;
@@ -19,6 +27,7 @@ interface Reservation {
   status: (typeof reservationStatusValues)[number];
   statusNote?: string | null;
   createdAt: string;
+  policy?: ReservationPolicyMeta;
 }
 
 const statusConfig: Record<string, { color: string; bg: string; border: string; dot: string; emoji: string }> = {
@@ -58,6 +67,36 @@ export default function ReservationsAdmin() {
   const [updating, setUpdating] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
+  const [reminding, setReminding] = useState<string | null>(null);
+  const [remindNotice, setRemindNotice] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const sendConditionsReminderPdf = async (r: Reservation) => {
+    setReminding(r.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/reservations/${r.id}`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Impossible d'envoyer la charte PDF.");
+        return;
+      }
+      setRemindNotice((prev) => ({
+        ...prev,
+        [r.id]: data.message ?? "Charte PDF envoyée !",
+      }));
+      await load();
+    } catch {
+      setError("Erreur réseau lors de l'envoi de la charte.");
+    } finally {
+      setReminding(null);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -223,6 +262,21 @@ export default function ReservationsAdmin() {
             const sc = statusConfig[r.status] ?? statusConfig.OTHER;
             const sp = spaceConfig[r.space] ?? { color: "text-gray-300", bg: "bg-gray-500/10", border: "border-gray-500/30" };
             const isExpanded = expanded === r.id;
+            const deposit = r.policy?.depositAmountFcfa ?? getSpaceDeposit(r.space);
+            const endTime = r.policy?.endTime ?? computeEndTime(r.time);
+            const reschedules = r.policy?.rescheduleCount ?? 0;
+            const startMs = parseYaoundeDateTimeMs(r.date, r.time);
+            const endMs = startMs ? startMs + 4 * 60 * 60 * 1000 : null;
+            const minsUntilEnd = endMs && r.status === "CONFIRMED" ? Math.round((endMs - nowMs) / 60_000) : null;
+            const showEndingSoon = minsUntilEnd !== null && minsUntilEnd >= -60 && minsUntilEnd <= 35;
+            const waReminderMsg = buildStaffConditionsReminderMessage({
+              name: r.name,
+              date: r.date,
+              time: r.time,
+              spaceLabel: spaceLabels[r.space] ?? r.space,
+              depositAmountFcfa: deposit,
+            });
+            const waReminderHref = `https://wa.me/${r.phone.replace(/\D/g, "")}?text=${encodeURIComponent(waReminderMsg)}`;
 
             return (
               <div
@@ -249,12 +303,27 @@ export default function ReservationsAdmin() {
                       <span className={`text-xs px-2 py-0.5 rounded-full border ${sp.bg} ${sp.color} ${sp.border}`}>
                         {spaceLabels[r.space] ?? r.space}
                       </span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-full border border-[#C59A4A]/35 bg-[#C59A4A]/10 text-[#C59A4A] font-medium">
+                        {deposit.toLocaleString("fr-FR")} F
+                      </span>
+                      {showEndingSoon && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold">
+                          {minsUntilEnd !== null && minsUntilEnd <= 0
+                            ? "⏰ 4h écoulées — vérif. conso"
+                            : `⏰ Fin dans ${minsUntilEnd} min`}
+                        </span>
+                      )}
                     </div>
                     {/* Date / time / guests inline */}
                     <div className="flex flex-wrap items-center gap-3 text-xs text-[#E8D8B8]/50">
                       <span className="flex items-center gap-1"><Calendar className="w-3 h-3" />{r.date}</span>
-                      <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{r.time}</span>
+                      <span className="flex items-center gap-1">
+                        <Clock className="w-3 h-3" />{r.time}{endTime ? ` → ${endTime}` : ""}
+                      </span>
                       <span className="flex items-center gap-1"><Users className="w-3 h-3" />{r.guests} pers.</span>
+                      <span className="text-[#E8D8B8]/40">
+                        Reports : {reschedules}/{RESERVATION_MAX_RESCHEDULES}
+                      </span>
                     </div>
                   </div>
 
@@ -295,6 +364,51 @@ export default function ReservationsAdmin() {
                           Contacter sur WhatsApp
                         </a>
                       )}
+
+                      {/* Bloc Charte d'acompte & Rappel 1 clic */}
+                      <div className="mt-2 pt-3 border-t border-[#4A2C20]/30 space-y-2 text-xs">
+                        <p className="text-[#C59A4A] uppercase tracking-widest font-semibold flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5" /> Charte &amp; Acompte VIP
+                        </p>
+                        <p className="text-[#E8D8B8]/75">
+                          Acompte : <strong className="text-[#C59A4A]">{deposit.toLocaleString("fr-FR")} FCFA</strong>
+                          {r.policy?.depositPaymentMethod ? ` (${r.policy.depositPaymentMethod})` : ""}
+                        </p>
+                        {r.policy?.conditionsAcceptedAt && (
+                          <p className="text-emerald-300/80 text-[11px]">
+                            ✓ Conditions acceptées le {new Date(r.policy.conditionsAcceptedAt).toLocaleString("fr-FR")}
+                          </p>
+                        )}
+                        {r.policy?.lastRemindedAt && (
+                          <p className="text-[#E8D8B8]/45 text-[11px]">
+                            Dernier rappel PDF : {new Date(r.policy.lastRemindedAt).toLocaleString("fr-FR")}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <a
+                            href={waReminderHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700/25 border border-emerald-500/40 text-emerald-200 hover:brightness-125 font-medium"
+                          >
+                            <Send className="w-3 h-3" /> Rappeler conditions (WhatsApp)
+                          </a>
+                          {r.email && (
+                            <button
+                              type="button"
+                              disabled={reminding === r.id}
+                              onClick={() => void sendConditionsReminderPdf(r)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/45 text-[#C59A4A] hover:brightness-125 font-medium disabled:opacity-50"
+                            >
+                              <Mail className="w-3 h-3" />
+                              {reminding === r.id ? "Envoi…" : "Renvoyer Charte PDF"}
+                            </button>
+                          )}
+                        </div>
+                        {remindNotice[r.id] && (
+                          <p className="text-[11px] text-emerald-300">{remindNotice[r.id]}</p>
+                        )}
+                      </div>
                     </div>
 
                     {/* Status update */}

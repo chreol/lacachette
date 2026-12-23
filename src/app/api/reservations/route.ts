@@ -12,7 +12,17 @@ import { buildRestaurantWhatsAppLink, buildWhatsAppLink } from "@/lib/whatsapp";
 import { isClosedDate } from "@/lib/opening-hours";
 import { getSiteContent } from "@/lib/site-content";
 import { SITE_URL } from "@/lib/site";
-import { setReservationReminderOptIn } from "@/lib/reservation-reminders";
+import {
+  getReservationPolicies,
+  saveReservationPolicyMeta,
+  setReservationReminderOptIn,
+} from "@/lib/reservation-reminders";
+import {
+  RESERVATION_POLICY_VERSION,
+  computeEndTime,
+  getSpaceDeposit,
+} from "@/lib/reservation-policy";
+import { generateReservationPolicyPdfBase64 } from "@/lib/reservation-policy-pdf";
 
 export async function POST(request: NextRequest) {
   let body: unknown;
@@ -32,6 +42,17 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+
+  if (!data.conditionsAccepted) {
+    return NextResponse.json(
+      { error: "Veuillez accepter la charte de réservation et d'acompte pour valider." },
+      { status: 400 },
+    );
+  }
+
+  const depositAmountFcfa = getSpaceDeposit(data.space);
+  const endTime = computeEndTime(data.time);
+  const conditionsAcceptedAt = new Date().toISOString();
 
   const site = await getSiteContent();
   if (isClosedDate(data.date, site.weekHours)) {
@@ -105,6 +126,17 @@ export async function POST(request: NextRequest) {
     await setReservationReminderOptIn(reservation.id, data.remindEmail2h);
   }
 
+  await saveReservationPolicyMeta(reservation.id, {
+    depositAmountFcfa,
+    depositPaymentMethod: data.depositPaymentMethod ?? "À régler sur confirmation",
+    depositProofUrl: data.depositProofUrl || undefined,
+    iwopayOrderNumber: data.iwopayOrderNumber || undefined,
+    conditionsAcceptedAt,
+    policyVersion: RESERVATION_POLICY_VERSION,
+    endTime,
+    rescheduleCount: 0,
+  });
+
   const whatsappMsg = `Bonjour ${data.name}, votre réservation à La Cachette du ${data.date} à ${data.time} a bien été enregistrée. Notre équipe vous contactera très prochainement. À bientôt !`;
   const whatsappLink = buildWhatsAppLink(data.phone, whatsappMsg);
   const clientWhatsApp = buildRestaurantWhatsAppLink(
@@ -134,21 +166,42 @@ export async function POST(request: NextRequest) {
   }
 
   if (data.email) {
+    const spaceLabel = spaceLabels[data.space] ?? data.space;
     const clientEmailHtml = buildReservationConfirmationClientEmail({
       name: data.name,
       date: data.date,
       time: data.time,
       guests: data.guests,
-      space: spaceLabels[data.space] ?? data.space,
+      space: spaceLabel,
       message: data.message,
       status: statusLabels['PENDING'],
       whatsappUrl: clientWhatsApp,
+    });
+
+    const policyPdfBase64 = generateReservationPolicyPdfBase64({
+      reservationId: reservation.id,
+      name: data.name,
+      phone: data.phone,
+      email: data.email,
+      date: data.date,
+      time: data.time,
+      guests: data.guests,
+      spaceLabel,
+      depositAmountFcfa,
+      depositPaymentMethod: data.depositPaymentMethod ?? "À régler sur confirmation",
+      conditionsAcceptedAt,
     });
 
     await sendEmail({
       to: [{ email: data.email, name: data.name }],
       subject: `Confirmation de votre demande de réservation — La Cachette`,
       html: clientEmailHtml,
+      attachments: [
+        {
+          name: `Charte-Reservation-La-Cachette-${reservation.id.slice(0, 8)}.pdf`,
+          content: policyPdfBase64,
+        },
+      ],
     }).catch((err) => console.error("[reservations] email client échoué", err));
   }
 
@@ -165,9 +218,11 @@ export async function POST(request: NextRequest) {
     safeEmail ? `📧 <b>Email :</b> ${safeEmail}` : null,
     `━━━━━━━━━━━━━━━━━━━━`,
     `📅 <b>Date :</b> ${data.date}`,
-    `⏰ <b>Heure :</b> ${data.time}`,
+    `⏰ <b>Heure :</b> ${data.time}${endTime ? ` → ${endTime}` : ""} (4h)`,
     `👥 <b>Convives :</b> ${data.guests}`,
     `📍 <b>Espace :</b> ${spaceLabels[data.space] ?? data.space}`,
+    `💳 <b>Acompte :</b> ${depositAmountFcfa.toLocaleString("fr-FR")} FCFA (${escapeTelegramHtml(data.depositPaymentMethod ?? "À régler sur confirmation")})`,
+    `✅ <b>Charte acceptée</b> (${RESERVATION_POLICY_VERSION})`,
     `━━━━━━━━━━━━━━━━━━━━`,
     safeMessage ? `💬 <b>Message :</b> <i>${safeMessage}</i>` : null,
     data.message ? `━━━━━━━━━━━━━━━━━━━━` : null,
@@ -194,12 +249,27 @@ export async function GET(request: NextRequest) {
     ? (statusParam as ReservationStatus)
     : undefined;
 
-  const reservations = await prisma.reservation.findMany({
-    where: status ? { status } : undefined,
-    orderBy: { createdAt: "desc" },
-  });
+  const [reservations, policies] = await Promise.all([
+    prisma.reservation.findMany({
+      where: status ? { status } : undefined,
+      orderBy: { createdAt: "desc" },
+    }),
+    getReservationPolicies(),
+  ]);
 
   return NextResponse.json({
-    reservations: reservations.map((r) => ({ ...r, space: fromPrismaSpaceChoice(r.space) })),
+    reservations: reservations.map((r) => {
+      const spaceKey = fromPrismaSpaceChoice(r.space);
+      const policy = policies[r.id];
+      return {
+        ...r,
+        space: spaceKey,
+        policy: policy ?? {
+          depositAmountFcfa: getSpaceDeposit(spaceKey),
+          endTime: computeEndTime(r.time),
+          rescheduleCount: 0,
+        },
+      };
+    }),
   });
 }

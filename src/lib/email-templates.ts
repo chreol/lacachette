@@ -377,3 +377,270 @@ export function buildStatusUpdateClientEmail(data: StatusUpdateData): string {
 
   return emailLayout(content, `Mise à jour de votre réservation à La Cachette : ${data.status}`);
 }
+
+export interface VipRegistrationEmailData {
+  clientName: string;
+  registrationNumber: string;
+  qrCodeUrl: string;
+  qrToken: string;
+  siteUrl: string;
+}
+
+export function vipRegistrationEmail(data: VipRegistrationEmailData): string {
+  const clientName = escapeHtml(data.clientName);
+  const registrationNumber = escapeHtml(data.registrationNumber);
+  const qrCodeUrl = escapeHtml(data.qrCodeUrl);
+  const qrToken = escapeHtml(data.qrToken);
+  const ctaUrl = `${data.siteUrl.replace(/\/$/, "")}/fidelite`;
+  const year = new Date().getFullYear();
+
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>Bienvenue chez LA CACHETTE</title>
+</head>
+<body style="margin:0;padding:0;background:#eee9e1;font-family:Arial,Helvetica,sans-serif;color:#30251d;">
+
+  <!-- PREHEADER -->
+  <div style="display:none;font-size:1px;color:#eee9e1;">
+    Votre inscription est confirmée. Découvrez votre espace privilégié et conservez votre identifiant VIP.
+  </div>
+
+  <table role="presentation" width="100%" cellspacing="0"
+         cellpadding="0" border="0" style="background:#eee9e1;">
+    <tr>
+      <td align="center" style="padding:35px 12px;">
+
+        <table role="presentation" width="600" cellspacing="0"
+               cellpadding="0" border="0"
+               style="max-width:600px;width:100%;background:#fffaf2;border-radius:12px;overflow:hidden;">
+
+          <!-- HEADER -->
+          <tr>
+            <td align="center"
+                style="background:#19130f;padding:38px 20px 30px;">
+
+              <div style="font-size:29px;font-weight:bold;
+                          letter-spacing:4px;color:#d9b477;">
+                LA CACHETTE
+              </div>
+
+              <div style="font-size:10px;letter-spacing:4px;
+                          color:#e7d4b5;margin-top:9px;">
+                RESTAURANT · BAR · LOUNGE
+              </div>
+
+              <div style="width:55px;height:2px;
+                          background:#bd9252;margin:23px auto;"></div>
+
+              <div style="font-size:12px;letter-spacing:3px;
+                          color:#d5b78b;">
+                PROGRAMME DE FIDÉLITÉ
+              </div>
+
+              <h1 style="font-family:Georgia,serif;
+                         font-weight:normal;font-size:29px;
+                         color:#f5e8d1;margin:16px 0 8px;">
+                Bienvenue dans notre univers.
+              </h1>
+
+              <p style="font-size:13px;color:#d4c2a8;margin:0;">
+                L'ambiance se cache ici.
+              </p>
+            </td>
+          </tr>
+
+          <!-- INTRODUCTION -->
+          <tr>
+            <td style="padding:35px 32px 20px;">
+
+              <p style="font-size:15px;line-height:1.8;">
+                Bonjour <strong>${clientName}</strong>,
+              </p>
+
+              <p style="font-size:14px;line-height:1.9;color:#62564b;">
+                Nous sommes ravis de vous accueillir au sein de
+                <strong>LA CACHETTE</strong>.
+              </p>
+
+              <p style="font-size:14px;line-height:1.9;color:#62564b;">
+                Votre inscription à notre programme de fidélité
+                vient d'être confirmée. Vous faites désormais partie
+                de notre communauté de privilégiés.
+              </p>
+
+              <p style="font-size:14px;line-height:1.9;color:#62564b;">
+                Préparez-vous à découvrir une expérience où
+                gastronomie, convivialité et élégance du vintage
+                africain se rencontrent.
+              </p>
+
+            </td>
+          </tr>
+
+          <!-- VIP CARD -->
+          <tr>
+            <td style="padding:10px 25px 30px;">
+
+              <table role="presentation" width="100%" cellspacing="0"
+                     cellpadding="0" border="0"
+                     style="background:#1b1511;border:1px solid #b68b4e;
+                            border-radius:12px;">
+
+                <tr>
+                  <td align="center" style="padding:27px 15px 15px;">
+
+                    <div style="font-size:11px;letter-spacing:3px;
+                                color:#c7a46d;">
+                      VOTRE IDENTITÉ PRIVILÈGE
+                    </div>
+
+                    <h2 style="font-family:Georgia,serif;
+                               font-size:25px;font-weight:normal;
+                               color:#f2dfbd;margin:14px 0;">
+                      CARTE MEMBRE VIP
+                    </h2>
+
+                    <div style="height:1px;background:#80633e;
+                                width:75%;margin:12px auto 20px;"></div>
+
+                    <div style="font-size:12px;color:#c5b49b;">
+                      MEMBRE
+                    </div>
+
+                    <div style="font-size:20px;font-weight:bold;
+                                color:#fff1d9;margin:8px 0 20px;">
+                      ${clientName}
+                    </div>
+
+                    <div style="font-size:11px;color:#c5b49b;">
+                      NUMÉRO D'INSCRIPTION
+                    </div>
+
+                    <div style="font-size:18px;font-weight:bold;
+                                letter-spacing:2px;color:#dcb879;
+                                margin:8px 0 20px;">
+                      #${registrationNumber}
+                    </div>
+
+                    <!-- QR CODE DYNAMIQUE -->
+                    <div style="background:#fff;padding:12px;
+                                display:inline-block;border-radius:8px;">
+                      <img src="${qrCodeUrl}"
+                           width="150" height="150"
+                           alt="Votre QR Code VIP LA CACHETTE"
+                           style="display:block;border:0;">
+                    </div>
+
+                    <p style="font-size:10px;color:#d1b995;
+                              margin:14px 0 5px;">
+                      TOKEN VIP
+                    </p>
+
+                    <p style="font-size:12px;color:#f2dfbd;
+                              letter-spacing:1px;margin:0;word-break:break-all;">
+                      ${qrToken}
+                    </p>
+
+                    <p style="font-size:11px;color:#b9a78e;
+                              line-height:1.6;margin:20px 5px 0;">
+                      Présentez votre QR Code lors de vos visites
+                      pour permettre à notre équipe de retrouver
+                      votre compte fidélité.
+                    </p>
+
+                  </td>
+                </tr>
+              </table>
+
+            </td>
+          </tr>
+
+          <!-- BENEFITS -->
+          <tr>
+            <td style="padding:0 32px 30px;">
+
+              <h2 style="font-family:Georgia,serif;
+                         font-size:22px;font-weight:normal;
+                         color:#4a3424;text-align:center;">
+                Votre expérience commence ici.
+              </h2>
+
+              <p style="font-size:13px;color:#75665a;
+                        line-height:1.8;text-align:center;">
+                Conservez précieusement votre carte VIP.
+                Elle vous permettra de retrouver votre profil
+                fidélité et de profiter des avantages associés
+                au programme, selon ses conditions.
+              </p>
+
+            </td>
+          </tr>
+
+          <!-- CTA -->
+          <tr>
+            <td align="center" style="padding:0 25px 38px;">
+
+              <a href="${escapeHtml(ctaUrl)}"
+                 style="display:inline-block;background:#a77b43;
+                        color:#fff;text-decoration:none;
+                        padding:16px 30px;border-radius:5px;
+                        font-size:12px;font-weight:bold;
+                        letter-spacing:1px;">
+                ACCÉDER À MON ESPACE VIP
+              </a>
+
+            </td>
+          </tr>
+
+          <!-- SIGNATURE -->
+          <tr>
+            <td style="background:#eee5d8;padding:28px 25px;
+                       text-align:center;">
+
+              <p style="font-family:Georgia,serif;
+                        font-size:20px;color:#4a3424;
+                        margin:0 0 10px;">
+                La vraie ambiance se cache ici.
+              </p>
+
+              <p style="font-size:12px;color:#786959;
+                        line-height:1.8;">
+                LA CACHETTE – Restaurant, Bar &amp; Lounge<br>
+                Ékié, Dernier Poteau – Yaoundé IV, Cameroun
+              </p>
+
+              <p style="font-size:12px;color:#786959;">
+                Téléphone / WhatsApp :
+                <a href="https://wa.me/237693547268"
+                   style="color:#8e6636;text-decoration:none;">
+                  +237 693 547 268
+                </a>
+              </p>
+
+              <p style="font-size:11px;color:#958575;">
+                Une marque de CHREOL EMPIRE SARL
+              </p>
+
+              <div style="border-top:1px solid #d5c7b5;
+                          margin-top:20px;padding-top:18px;
+                          font-size:10px;color:#998c7c;">
+                © ${year} LA CACHETTE. Tous droits réservés.<br>
+                Cet email est un message automatique.
+                Merci de ne pas y répondre.
+              </div>
+
+            </td>
+          </tr>
+
+        </table>
+
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
