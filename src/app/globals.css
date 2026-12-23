@@ -54,12 +54,15 @@
 /* ── Base Styles ── */
 html {
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 
 body {
   background: var(--color-background);
   color: var(--color-foreground);
   font-family: var(--font-body), system-ui, sans-serif;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 /* ── Scrollbar personnalisée ── */

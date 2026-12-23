@@ -94,7 +94,7 @@ export async function initiateIwopayPayment(
   const baseUrl = getBaseUrl();
   const token = await getIwopayAccessToken();
   const accountKey = getAccountKey(input.operator);
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
   const cbToken = process.env.IWOPAY_CALLBACK_TOKEN ?? "";
   const callbackUrl = cbToken
     ? `${siteUrl}/api/payments/iwopay/callback?token=${encodeURIComponent(cbToken)}`

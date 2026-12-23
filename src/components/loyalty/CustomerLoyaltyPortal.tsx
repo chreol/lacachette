@@ -13,6 +13,7 @@ import {
   UserPlus,
   LogIn,
   Plus,
+  Minus,
   Trash2,
   UtensilsCrossed,
   MessageCircle,
@@ -30,6 +31,7 @@ import {
   Copy,
   Check,
   Share2,
+  Eye,
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
 import {
@@ -67,7 +69,64 @@ interface CartItem {
   quantity: number;
 }
 
-const COUNTRY_CODES = ["+237", "+33", "+1", "+241", "+225", "+236", "Autre"];
+const COUNTRY_CODES = ["+237", "+33", "+1", "+241", "+225", "+236", "+242", "+243", "+221", "+32", "+41", "+44", "+234", "Autre"];
+
+const DIAL_DIGIT_LENGTHS: Record<string, number> = {
+  "+237": 9,  // Cameroun
+  "+33": 9,   // France
+  "+1": 10,   // USA / Canada
+  "+241": 8,  // Gabon
+  "+225": 10, // Côte d'Ivoire
+  "+236": 8,  // Centrafrique
+  "+242": 9,  // Congo
+  "+243": 9,  // RD Congo
+  "+221": 9,  // Sénégal
+  "+32": 9,   // Belgique
+  "+41": 9,   // Suisse
+  "+44": 10,  // Royaume-Uni
+  "+234": 10, // Nigeria
+};
+
+function normalizeDial(selectedDial: string, customDial: string): string {
+  if (selectedDial !== "Autre") return selectedDial;
+  const raw = customDial.replace(/[^\d+]/g, "");
+  const digits = raw.replace(/\D/g, "").slice(0, 4);
+  return digits ? `+${digits}` : "";
+}
+
+function getPhoneConstraint(dial: string): { min: number; max: number; placeholder: string } {
+  const exact = DIAL_DIGIT_LENGTHS[dial];
+  if (exact) {
+    return {
+      min: exact,
+      max: exact,
+      placeholder: dial === "+237" ? "6XXXXXXXX (9 chiffres) *" : `Numéro (${exact} chiffres) *`,
+    };
+  }
+  return {
+    min: 6,
+    max: 15,
+    placeholder: "Numéro (6 à 15 chiffres) *",
+  };
+}
+
+function validatePhoneForDial(dial: string, rawDigits: string): string | null {
+  if (!/^\+\d{1,4}$/.test(dial)) {
+    return "Indicatif invalide (ex: +237, +33, +49…).";
+  }
+  const digits = rawDigits.replace(/\D/g, "");
+  const rule = getPhoneConstraint(dial);
+  if (rule.min === rule.max) {
+    if (digits.length !== rule.min) {
+      return `Pour l'indicatif ${dial}, veuillez saisir exactement ${rule.min} chiffres.`;
+    }
+    return null;
+  }
+  if (digits.length < rule.min || digits.length > rule.max) {
+    return `Pour l'indicatif ${dial}, veuillez saisir entre ${rule.min} et ${rule.max} chiffres.`;
+  }
+  return null;
+}
 
 const TRANSPORT_ZONES = [
   { id: "ekie", label: "Ékié / Proximité (0 FCFA)", fee: 0, outOfService: false },
@@ -88,15 +147,19 @@ function detectCameroonOperator(digits: string): "om" | "momo" {
   return "om";
 }
 
-function splitPhone(full: string): { dial: string; num: string } {
+function splitPhone(full: string): { dial: string; customDial: string; num: string } {
   const clean = (full || "").trim();
-  const known = ["+237", "+241", "+225", "+236", "+33", "+1"];
+  const known = COUNTRY_CODES.filter((c) => c !== "Autre").sort((a, b) => b.length - a.length);
   for (const code of known) {
     if (clean.startsWith(code)) {
-      return { dial: code, num: clean.slice(code.length).replace(/\D/g, "") };
+      return { dial: code, customDial: "+", num: clean.slice(code.length).replace(/\D/g, "") };
     }
   }
-  return { dial: "+237", num: clean.replace(/\D/g, "").slice(-9) };
+  const genericMatch = /^(\+\d{1,4})(\d{6,15})$/.exec(clean.replace(/\s+/g, ""));
+  if (genericMatch) {
+    return { dial: "Autre", customDial: genericMatch[1], num: genericMatch[2] };
+  }
+  return { dial: "+237", customDial: "+", num: clean.replace(/\D/g, "").slice(-9) };
 }
 
 export default function CustomerLoyaltyPortal({
@@ -124,8 +187,11 @@ export default function CustomerLoyaltyPortal({
   const [resetNewPassword, setResetNewPassword] = useState("");
 
   // Profile edit form
+  const [profFirstName, setProfFirstName] = useState("");
+  const [profLastName, setProfLastName] = useState("");
   const [profEmail, setProfEmail] = useState("");
   const [profDial, setProfDial] = useState("+237");
+  const [profCustomDial, setProfCustomDial] = useState("+");
   const [profPhone, setProfPhone] = useState("");
   const [profCurrentPw, setProfCurrentPw] = useState("");
   const [profNewPw, setProfNewPw] = useState("");
@@ -175,16 +241,21 @@ export default function CustomerLoyaltyPortal({
   const [rewardCodeUsed, setRewardCodeUsed] = useState("");
   const [promoCode, setPromoCode] = useState("");
   const [completedOrder, setCompletedOrder] = useState<LoyaltyOrder | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<LoyaltyOrder | null>(null);
 
   const prefillFromCustomer = (c: PublicCustomer) => {
-    const parts = c.name.trim().split(" ");
+    const parts = c.name.trim().split(/\s+/).filter(Boolean);
     setFirstName(parts[0] ?? "");
     setLastName(parts.slice(1).join(" "));
-    const { dial, num } = splitPhone(c.phone);
+    setProfFirstName(parts[0] ?? "");
+    setProfLastName(parts.slice(1).join(" "));
+    const { dial, customDial, num } = splitPhone(c.phone);
     setOrderDial(dial);
+    setOrderCustomDial(customDial);
     setOrderPhone(num);
     setProfEmail(c.email);
     setProfDial(dial);
+    setProfCustomDial(customDial);
     setProfPhone(num);
   };
 
@@ -228,12 +299,16 @@ export default function CustomerLoyaltyPortal({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    const activeDial = regDial === "Autre" ? regCustomDial.trim() || "+237" : regDial;
-    const fullRegPhone = `${activeDial}${regPhone.replace(/\D/g, "")}`;
-    if (mode === "register" && activeDial === "+237" && regPhone.replace(/\D/g, "").length !== 9) {
-      setError("Pour +237, veuillez saisir exactement 9 chiffres.");
-      return;
+    const activeDial = normalizeDial(regDial, regCustomDial);
+    const cleanRegDigits = regPhone.replace(/\D/g, "");
+    if (mode === "register") {
+      const phoneError = validatePhoneForDial(activeDial, cleanRegDigits);
+      if (phoneError) {
+        setError(phoneError);
+        return;
+      }
     }
+    const fullRegPhone = `${activeDial}${cleanRegDigits}`;
 
     const payload =
       mode === "register"
@@ -323,9 +398,16 @@ export default function CustomerLoyaltyPortal({
     setNotice(null);
     setProfSaving(true);
     try {
+      const activeProfDial = normalizeDial(profDial, profCustomDial);
       const cleanDigits = profPhone.replace(/\D/g, "");
-      if (profDial === "+237" && cleanDigits.length !== 9) {
-        setError("Pour +237, veuillez saisir 9 chiffres.");
+      const phoneError = validatePhoneForDial(activeProfDial, cleanDigits);
+      if (phoneError) {
+        setError(phoneError);
+        return;
+      }
+      const fullName = `${profFirstName.trim()} ${profLastName.trim()}`.trim();
+      if (fullName.length < 2) {
+        setError("Veuillez renseigner votre prénom et votre nom.");
         return;
       }
       const res = await fetch("/api/loyalty", {
@@ -333,8 +415,9 @@ export default function CustomerLoyaltyPortal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_profile",
+          name: fullName,
           email: profEmail.trim(),
-          phone: `${profDial}${cleanDigits}`,
+          phone: `${activeProfDial}${cleanDigits}`,
           currentPassword: profCurrentPw || undefined,
           newPassword: profNewPw || undefined,
         }),
@@ -423,6 +506,14 @@ export default function CustomerLoyaltyPortal({
 
   const handleRemoveFromCart = (id: string) => {
     setCart((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleUpdateCartQty = (id: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((c) => (c.id === id ? { ...c, quantity: c.quantity + delta } : c))
+        .filter((c) => c.quantity > 0),
+    );
   };
 
   const cartTotal = useMemo(
@@ -621,10 +712,11 @@ export default function CustomerLoyaltyPortal({
       return;
     }
 
-    const activeDial = orderDial === "Autre" ? orderCustomDial.trim() || "+237" : orderDial;
+    const activeDial = normalizeDial(orderDial, orderCustomDial);
     const digits = orderPhone.replace(/\D/g, "");
-    if (activeDial === "+237" && digits.length !== 9) {
-      setError("Pour l'indicatif +237, veuillez saisir 9 chiffres.");
+    const phoneError = validatePhoneForDial(activeDial, digits);
+    if (phoneError) {
+      setError(phoneError);
       return;
     }
     const fullPhone = `${activeDial}${digits}`;
@@ -759,20 +851,32 @@ export default function CustomerLoyaltyPortal({
                   </select>
                   {regDial === "Autre" && (
                     <input
-                      type="text"
-                      placeholder="+..."
+                      type="tel"
+                      inputMode="tel"
+                      placeholder="+49"
+                      maxLength={5}
                       value={regCustomDial}
-                      onChange={(e) => setRegCustomDial(e.target.value)}
-                      className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#E8D8B8] outline-none"
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, "").slice(0, 4);
+                        setRegCustomDial(digits ? `+${digits}` : "+");
+                      }}
+                      className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#C59A4A] font-semibold outline-none focus:border-[#C59A4A]"
                     />
                   )}
                   <input
                     type="tel"
+                    inputMode="numeric"
                     required
-                    maxLength={regDial === "+237" ? 9 : 15}
-                    placeholder={regDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro WhatsApp *"}
+                    maxLength={getPhoneConstraint(normalizeDial(regDial, regCustomDial)).max}
+                    placeholder={getPhoneConstraint(normalizeDial(regDial, regCustomDial)).placeholder}
                     value={regPhone}
-                    onChange={(e) => setRegPhone(e.target.value.replace(/\D/g, ""))}
+                    onChange={(e) =>
+                      setRegPhone(
+                        e.target.value
+                          .replace(/\D/g, "")
+                          .slice(0, getPhoneConstraint(normalizeDial(regDial, regCustomDial)).max),
+                      )
+                    }
                     className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
                   />
                 </div>
@@ -1194,7 +1298,7 @@ export default function CustomerLoyaltyPortal({
                 </button>
                 <a
                   href={`https://wa.me/?text=${encodeURIComponent(
-                    `Rejoins La Cachette et gagne des récompenses ! Utilise mon lien d'invitation : https://lacachette-nu.vercel.app/client?ref=${customer.qrCodeToken}`,
+                    `Rejoins La Cachette et gagne des récompenses ! Utilise mon lien d'invitation : https://resto.chreolempire.com/client?ref=${customer.qrCodeToken}`,
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1217,6 +1321,30 @@ export default function CustomerLoyaltyPortal({
             <p className="text-[11px] text-[#E8D8B8]/45 font-mono break-all">
               UUID : {customer.uuid ?? customer.id}
             </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Prénom</label>
+                <input
+                  type="text"
+                  required
+                  value={profFirstName}
+                  onChange={(e) => setProfFirstName(e.target.value)}
+                  placeholder="Votre prénom"
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Nom</label>
+                <input
+                  type="text"
+                  required
+                  value={profLastName}
+                  onChange={(e) => setProfLastName(e.target.value)}
+                  placeholder="Votre nom"
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+            </div>
             <div>
               <label className="block text-[11px] text-[#E8D8B8]/55 mb-1">Adresse email</label>
               <input
@@ -1233,18 +1361,40 @@ export default function CustomerLoyaltyPortal({
                 <select
                   value={profDial}
                   onChange={(e) => setProfDial(e.target.value)}
-                  className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold"
+                  className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold outline-none"
                 >
-                  {COUNTRY_CODES.filter((c) => c !== "Autre").map((c) => (
+                  {COUNTRY_CODES.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
+                {profDial === "Autre" && (
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="+49"
+                    maxLength={5}
+                    value={profCustomDial}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 4);
+                      setProfCustomDial(digits ? `+${digits}` : "+");
+                    }}
+                    className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold outline-none focus:border-[#C59A4A]"
+                  />
+                )}
                 <input
                   type="tel"
+                  inputMode="numeric"
                   required
-                  maxLength={profDial === "+237" ? 9 : 15}
+                  maxLength={getPhoneConstraint(normalizeDial(profDial, profCustomDial)).max}
+                  placeholder={getPhoneConstraint(normalizeDial(profDial, profCustomDial)).placeholder}
                   value={profPhone}
-                  onChange={(e) => setProfPhone(e.target.value.replace(/\D/g, ""))}
+                  onChange={(e) =>
+                    setProfPhone(
+                      e.target.value
+                        .replace(/\D/g, "")
+                        .slice(0, getPhoneConstraint(normalizeDial(profDial, profCustomDial)).max),
+                    )
+                  }
                   className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
                 />
               </div>
@@ -1445,34 +1595,72 @@ export default function CustomerLoyaltyPortal({
                   </option>
                 ))}
               </select>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={selectedQty}
-                onChange={(e) => setSelectedQty(Math.max(1, Number(e.target.value) || 1))}
-                className="w-20 bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8]"
-              />
-              <button
-                type="button"
-                onClick={handleAddToCart}
-                className="inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
-              >
-                <Plus className="w-3.5 h-3.5" /> Panier
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center rounded-xl border border-[#4A2C20]/70 bg-[#1a1614] overflow-hidden">
+                  <button
+                    type="button"
+                    aria-label="Diminuer la quantité"
+                    onClick={() => setSelectedQty((q) => Math.max(1, q - 1))}
+                    disabled={selectedQty <= 1}
+                    className="px-3 py-2 text-[#E8D8B8] hover:bg-[#4A2C20]/40 disabled:opacity-35 transition"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="min-w-8 text-center text-xs font-bold text-[#C59A4A] tabular-nums">
+                    {selectedQty}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Augmenter la quantité"
+                    onClick={() => setSelectedQty((q) => Math.min(20, q + 1))}
+                    disabled={selectedQty >= 20}
+                    className="px-3 py-2 text-[#E8D8B8] hover:bg-[#4A2C20]/40 disabled:opacity-35 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddToCart}
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Panier
+                </button>
+              </div>
             </div>
 
             {cart.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-[#4A2C20]/40">
+              <div className="space-y-2 pt-2 border-t border-[#4A2C20]/40">
                 {cart.map((c) => {
                   const lineTotal = c.price * c.quantity;
                   const linePts = Math.max(1, Math.floor(lineTotal / 1000));
                   return (
-                    <div key={c.id} className="flex items-center justify-between text-xs">
-                      <span className="text-[#E8D8B8]">
-                        {c.quantity}x {c.name}
-                      </span>
-                      <div className="flex items-center gap-2">
+                    <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div className="inline-flex items-center rounded-lg border border-[#4A2C20]/60 bg-[#1a1614] overflow-hidden shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Retirer 1 ${c.name}`}
+                            onClick={() => handleUpdateCartQty(c.id, -1)}
+                            className="px-2 py-1 text-[#E8D8B8] hover:bg-[#4A2C20]/40"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="min-w-6 text-center text-[11px] font-bold text-[#C59A4A] tabular-nums">
+                            {c.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Ajouter 1 ${c.name}`}
+                            onClick={() => handleUpdateCartQty(c.id, 1)}
+                            className="px-2 py-1 text-[#E8D8B8] hover:bg-[#4A2C20]/40"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <span className="text-[#E8D8B8] break-words min-w-0">{c.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 ml-auto">
                         <span className="text-[#C59A4A] font-semibold">
                           {lineTotal.toLocaleString("fr-FR")} FCFA{" "}
                           <span className="text-emerald-400 text-[11px]">(+{linePts} pts)</span>
@@ -1535,20 +1723,32 @@ export default function CustomerLoyaltyPortal({
               </select>
               {orderDial === "Autre" && (
                 <input
-                  type="text"
-                  placeholder="+..."
+                  type="tel"
+                  inputMode="tel"
+                  placeholder="+49"
+                  maxLength={5}
                   value={orderCustomDial}
-                  onChange={(e) => setOrderCustomDial(e.target.value)}
-                  className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#E8D8B8] outline-none"
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, "").slice(0, 4);
+                    setOrderCustomDial(digits ? `+${digits}` : "+");
+                  }}
+                  className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold outline-none focus:border-[#C59A4A]"
                 />
               )}
               <input
                 type="tel"
+                inputMode="numeric"
                 required
-                maxLength={orderDial === "+237" ? 9 : 15}
-                placeholder={orderDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro de téléphone *"}
+                maxLength={getPhoneConstraint(normalizeDial(orderDial, orderCustomDial)).max}
+                placeholder={getPhoneConstraint(normalizeDial(orderDial, orderCustomDial)).placeholder}
                 value={orderPhone}
-                onChange={(e) => setOrderPhone(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) =>
+                  setOrderPhone(
+                    e.target.value
+                      .replace(/\D/g, "")
+                      .slice(0, getPhoneConstraint(normalizeDial(orderDial, orderCustomDial)).max),
+                  )
+                }
                 className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
               />
             </div>
@@ -1761,25 +1961,48 @@ export default function CustomerLoyaltyPortal({
 
           {orders.length > 0 && (
             <div className="pt-3 border-t border-[#4A2C20]/50 space-y-2">
-              <p className="text-xs font-semibold text-[#E8D8B8]/70">Historique &amp; suivi commandes</p>
-              {orders.slice(0, 5).map((o) => (
+              <p className="text-xs font-semibold text-[#E8D8B8]/70">
+                Historique &amp; suivi commandes ({orders.length})
+              </p>
+              {orders.map((o) => (
                 <div
                   key={o.id}
-                  className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-3 py-2.5 space-y-1.5"
+                  onClick={() => setSelectedOrder(o)}
+                  className="bg-[#0F0D0A] border border-[#4A2C20]/50 hover:border-[#C59A4A]/50 rounded-xl px-3 py-2.5 space-y-1.5 cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="truncate font-medium text-[#E8D8B8]">
-                      {o.itemsSummary} · {o.amountFcfa.toLocaleString("fr-FR")} FCFA{" "}
-                      <span className="text-emerald-400">(+{o.pointsEarned} pts)</span>
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#4A2C20]/60 text-[#C59A4A] flex-shrink-0">
-                      {o.status}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between text-xs gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-[#E8D8B8] break-words">
+                        {o.itemsSummary}
+                      </p>
+                      <p className="text-[11px] text-[#E8D8B8]/55 mt-0.5">
+                        {new Date(o.createdAt).toLocaleString("fr-FR")} ·{" "}
+                        <span className="text-[#C59A4A] font-semibold">
+                          {o.amountFcfa.toLocaleString("fr-FR")} FCFA
+                        </span>{" "}
+                        <span className="text-emerald-400">(+{o.pointsEarned} pts)</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#4A2C20]/60 text-[#C59A4A]">
+                        {o.status}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedOrder(o);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#C59A4A]/15 border border-[#C59A4A]/35 text-[10px] font-semibold text-[#C59A4A] hover:bg-[#C59A4A] hover:text-[#171310] transition-colors"
+                      >
+                        <Eye className="w-3 h-3" /> Détails
+                      </button>
+                    </div>
                   </div>
                   {o.supportNotes && o.supportNotes.length > 0 && (
                     <div className="space-y-1 pt-1 border-t border-[#4A2C20]/40">
                       {o.supportNotes.map((n) => (
-                        <p key={n.id} className="text-[11px] text-[#E8D8B8]/75">
+                        <p key={n.id} className="text-[11px] text-[#E8D8B8]/75 break-words">
                           <strong className="text-[#C59A4A]">{n.author} :</strong> {n.text}
                         </p>
                       ))}
@@ -2084,6 +2307,198 @@ export default function CustomerLoyaltyPortal({
               alt={`QR Code ${paymentMethod} en grand`}
               className="w-full max-h-[80vh] object-contain rounded-2xl mx-auto"
             />
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL DÉTAILS COMPLETS DE LA COMMANDE ── */}
+      {selectedOrder && (
+        <div
+          className="fixed inset-0 z-[65] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setSelectedOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1a1614] border border-[#C59A4A]/50 rounded-3xl p-4 sm:p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-[family-name:var(--font-playfair)] text-lg sm:text-xl text-[#C59A4A]">
+                  Détails de la commande
+                </h3>
+                <p className="text-[11px] text-[#E8D8B8]/50 font-mono break-all mt-0.5">
+                  Réf : {selectedOrder.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                aria-label="Fermer les détails"
+                className="p-1.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/70 hover:text-[#E8D8B8] shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-[#E8D8B8]/50">Statut</p>
+                <span className="inline-block mt-0.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#4A2C20]/70 text-[#C59A4A]">
+                  {selectedOrder.status}
+                </span>
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] uppercase tracking-wider text-[#E8D8B8]/50">Date</p>
+                <p className="text-xs text-[#E8D8B8] mt-0.5">
+                  {new Date(selectedOrder.createdAt).toLocaleString("fr-FR")}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-2 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Client &amp; livraison
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Nom :</strong>{" "}
+                {selectedOrder.customerFirstName || selectedOrder.customerLastName
+                  ? `${selectedOrder.customerFirstName ?? ""} ${selectedOrder.customerLastName ?? ""}`.trim()
+                  : selectedOrder.customerName}
+              </p>
+              {selectedOrder.customerPhone && (
+                <p className="text-[#E8D8B8]">
+                  <strong>Téléphone :</strong> {selectedOrder.customerPhone}
+                </p>
+              )}
+              <p className="text-[#E8D8B8]">
+                <strong>Mode :</strong> {selectedOrder.deliveryMode ?? "Sur place"}
+              </p>
+              {selectedOrder.deliveryAddress && (
+                <p className="text-[#E8D8B8] break-words">
+                  <strong>Adresse :</strong> {selectedOrder.deliveryAddress}
+                </p>
+              )}
+              {selectedOrder.deliveryLandmark && (
+                <p className="text-[#E8D8B8] break-words">
+                  <strong>Point de repère :</strong> {selectedOrder.deliveryLandmark}
+                </p>
+              )}
+              {selectedOrder.deliveryRecipientPhone && (
+                <p className="text-[#E8D8B8]">
+                  <strong>Tél. destinataire :</strong> {selectedOrder.deliveryRecipientPhone}
+                </p>
+              )}
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-2 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Articles commandés
+              </p>
+              {selectedOrder.items && selectedOrder.items.length > 0 ? (
+                <div className="space-y-1.5">
+                  {selectedOrder.items.map((it) => (
+                    <div key={`${it.id}-${it.name}`} className="flex items-start justify-between gap-2">
+                      <span className="text-[#E8D8B8] break-words">
+                        {it.quantity}× {it.name}
+                      </span>
+                      <span className="text-[#C59A4A] font-semibold whitespace-nowrap">
+                        {(it.price * it.quantity).toLocaleString("fr-FR")} FCFA
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[#E8D8B8] break-words">{selectedOrder.itemsSummary}</p>
+              )}
+              <div className="pt-2 mt-2 border-t border-[#4A2C20]/50 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
+                <span className="text-[#E8D8B8]">Total</span>
+                <span className="text-[#C59A4A]">
+                  {selectedOrder.amountFcfa.toLocaleString("fr-FR")} FCFA{" "}
+                  <span className="text-emerald-400 text-xs font-semibold">
+                    (+{selectedOrder.pointsEarned} pts)
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-2 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Paiement &amp; fidélité
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Méthode :</strong> {selectedOrder.paymentMethod ?? "Espèces en caisse"}
+              </p>
+              {selectedOrder.iwopayOrderNumber && (
+                <p className="text-[#E8D8B8] font-mono break-all">
+                  <strong>N° IWOPAY :</strong> {selectedOrder.iwopayOrderNumber}
+                </p>
+              )}
+              {selectedOrder.rewardCodeUsed && (
+                <p className="text-emerald-300">
+                  <strong>Cadeau utilisé :</strong> {selectedOrder.rewardCodeUsed}
+                </p>
+              )}
+              {selectedOrder.promoCode && (
+                <p className="text-emerald-300">
+                  <strong>Code promo :</strong> {selectedOrder.promoCode}
+                </p>
+              )}
+              {selectedOrder.pointsCreditedAt ? (
+                <p className="text-emerald-400">
+                  Points crédités le {new Date(selectedOrder.pointsCreditedAt).toLocaleString("fr-FR")}
+                </p>
+              ) : (
+                <p className="text-[#E8D8B8]/55">
+                  Points crédités dès validation du paiement par l&apos;équipe.
+                </p>
+              )}
+              {selectedOrder.paymentProofUrl && (
+                <div className="pt-2">
+                  <p className="text-[11px] text-[#E8D8B8]/60 mb-1">Capture de paiement :</p>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={selectedOrder.paymentProofUrl}
+                    alt="Preuve de paiement"
+                    className="w-full max-h-56 object-contain rounded-xl border border-[#4A2C20]/60 bg-black/40"
+                  />
+                </div>
+              )}
+            </div>
+
+            {selectedOrder.extraNotes && (
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 text-xs space-y-1">
+                <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Instructions particulières
+                </p>
+                <p className="text-[#E8D8B8]/85 break-words">{selectedOrder.extraNotes}</p>
+              </div>
+            )}
+
+            {selectedOrder.supportNotes && selectedOrder.supportNotes.length > 0 && (
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 text-xs space-y-1.5">
+                <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Messages de l&apos;équipe
+                </p>
+                {selectedOrder.supportNotes.map((n) => (
+                  <div key={n.id} className="border-b border-[#4A2C20]/30 last:border-0 pb-1.5 last:pb-0">
+                    <p className="text-[#E8D8B8]/85 break-words">
+                      <strong className="text-[#C59A4A]">{n.author} :</strong> {n.text}
+                    </p>
+                    <p className="text-[10px] text-[#E8D8B8]/40">
+                      {new Date(n.createdAt).toLocaleString("fr-FR")}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSelectedOrder(null)}
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-sm font-bold"
+            >
+              Fermer
+            </button>
           </div>
         </div>
       )}

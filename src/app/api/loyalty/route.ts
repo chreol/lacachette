@@ -332,7 +332,7 @@ export async function POST(request: NextRequest) {
       customers: nextCustomers,
     });
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
     await sendEmail({
       to: [{ email: newCustomer.email, name: newCustomer.name }],
       subject: `🎉 Bienvenue #${formattedNum} au Programme Fidélité La Cachette`,
@@ -515,7 +515,7 @@ export async function POST(request: NextRequest) {
       loyaltyOrders: [order, ...crm.loyaltyOrders],
     });
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
     const managerEmail = process.env.RESERVATION_NOTIFICATION_EMAIL;
     if (managerEmail) {
       await sendEmail({
@@ -581,9 +581,9 @@ export async function POST(request: NextRequest) {
 
     const nextStatus: OrderStatus = parsed.data.status;
     const now = new Date().toISOString();
-    // Double-check anti-doublon de points : jamais crédités deux fois
-    const shouldCreditPoints =
-      nextStatus === "payée" && order.status !== "payée" && !order.pointsCreditedAt;
+    const isCreditStatus = nextStatus === "payée" || nextStatus === "livrée";
+    // Double-check anti-doublon de points : crédit immédiat sur payée ou livrée, jamais deux fois
+    const shouldCreditPoints = isCreditStatus && !order.pointsCreditedAt;
 
     const nextOrders = crm.loyaltyOrders.map((o) =>
       o.id === order.id
@@ -1000,6 +1000,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Connexion requise" }, { status: 401 });
     }
     const schema = z.object({
+      name: z.string().trim().min(2, "Nom et prénom requis").max(120).optional(),
       email: z.string().trim().email("Email invalide").optional(),
       phone: z.string().trim().min(6, "Téléphone invalide").max(30).optional(),
       currentPassword: z.string().optional(),
@@ -1048,6 +1049,7 @@ export async function POST(request: NextRequest) {
       c.id === customer.id
         ? {
             ...c,
+            name: parsed.data.name ?? c.name,
             email: nextEmail,
             phone: parsed.data.phone ?? c.phone,
             passwordHash: nextPasswordHash,
@@ -1091,7 +1093,7 @@ export async function POST(request: NextRequest) {
       ),
     });
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://lacachette-nu.vercel.app";
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
     await sendEmail({
       to: [{ email: customer.email, name: customer.name }],
       subject: "🔑 Votre nouveau mot de passe temporaire — La Cachette",

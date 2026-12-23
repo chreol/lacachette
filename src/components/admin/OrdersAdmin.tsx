@@ -20,6 +20,7 @@ import {
   Link2,
   X,
   KeyRound,
+  Eye,
 } from "lucide-react";
 import QrScannerModal from "@/components/admin/QrScannerModal";
 import {
@@ -63,6 +64,7 @@ export default function OrdersAdmin() {
   const [statusFilter, setStatusFilter] = useState<"all" | OrderStatus>("all");
   const [replyByOrder, setReplyByOrder] = useState<Record<string, string>>({});
   const [proofPreview, setProofPreview] = useState<string | null>(null);
+  const [detailOrder, setDetailOrder] = useState<LoyaltyOrder | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Formulaire nouvelle commande manuelle par QR
@@ -572,7 +574,7 @@ export default function OrdersAdmin() {
             <div className="flex items-center gap-2">
               <a
                 href={`https://wa.me/${lastResetResult.phone.replace(/\D/g, "")}?text=${encodeURIComponent(
-                  `Bonjour ${lastResetResult.name}, voici votre mot de passe temporaire pour accéder à votre espace client La Cachette (https://lacachette-nu.vercel.app/client) : ${lastResetResult.tempPassword}`,
+                  `Bonjour ${lastResetResult.name}, voici votre mot de passe temporaire pour accéder à votre espace client La Cachette (https://resto.chreolempire.com/client) : ${lastResetResult.tempPassword}`,
                 )}`}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -828,6 +830,13 @@ export default function OrdersAdmin() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDetailOrder(o)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs font-semibold text-[#E8D8B8] hover:border-[#C59A4A] hover:text-[#C59A4A] transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Détails
+                    </button>
                     {/* Option 1 : Bouton 1-clic Rattacher carte QR */}
                     {alreadyLinked ? (
                       <span className="text-[11px] px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 inline-flex items-center gap-1">
@@ -1043,6 +1052,199 @@ export default function OrdersAdmin() {
               alt="Capture paiement"
               className="w-full rounded-xl max-h-[70vh] object-contain"
             />
+          </div>
+        </div>
+      )}
+
+      {/* Modal détails complets d'une commande */}
+      {detailOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setDetailOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1a1614] border border-[#C59A4A]/50 rounded-3xl p-4 sm:p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-[family-name:var(--font-playfair)] text-lg sm:text-xl text-[#C59A4A]">
+                  Détails de la commande
+                </h3>
+                <p className="text-[11px] text-[#E8D8B8]/50 font-mono break-all mt-0.5">
+                  Réf : {detailOrder.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                aria-label="Fermer les détails"
+                className="p-1.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/70 hover:text-[#E8D8B8] shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-1.5 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Client &amp; livraison
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Nom :</strong>{" "}
+                {detailOrder.customerFirstName || detailOrder.customerLastName
+                  ? `${detailOrder.customerFirstName ?? ""} ${detailOrder.customerLastName ?? ""}`.trim()
+                  : detailOrder.customerName}
+              </p>
+              {detailOrder.customerPhone && (
+                <p className="text-[#E8D8B8]">
+                  <strong>Téléphone :</strong> {detailOrder.customerPhone}
+                </p>
+              )}
+              <p className="text-[#E8D8B8]">
+                <strong>Date :</strong> {new Date(detailOrder.createdAt).toLocaleString("fr-FR")}
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Statut :</strong> {detailOrder.status}
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Mode :</strong> {detailOrder.deliveryMode ?? "Sur place"}
+              </p>
+              {detailOrder.deliveryAddress && (
+                <p className="text-[#E8D8B8] break-words">
+                  <strong>Adresse :</strong> {detailOrder.deliveryAddress}
+                </p>
+              )}
+              {detailOrder.deliveryLandmark && (
+                <p className="text-[#E8D8B8] break-words">
+                  <strong>Point de repère :</strong> {detailOrder.deliveryLandmark}
+                </p>
+              )}
+              {detailOrder.deliveryRecipientPhone && (
+                <p className="text-[#E8D8B8]">
+                  <strong>Tél. destinataire :</strong> {detailOrder.deliveryRecipientPhone}
+                </p>
+              )}
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-2 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Articles commandés
+              </p>
+              {detailOrder.items && detailOrder.items.length > 0 ? (
+                <div className="space-y-1.5">
+                  {detailOrder.items.map((it) => (
+                    <div key={`${it.id}-${it.name}`} className="flex items-start justify-between gap-2">
+                      <span className="text-[#E8D8B8] break-words">
+                        {it.quantity}× {it.name}
+                      </span>
+                      <span className="text-[#C59A4A] font-semibold whitespace-nowrap">
+                        {(it.price * it.quantity).toLocaleString("fr-FR")} FCFA
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[#E8D8B8] break-words">{detailOrder.itemsSummary}</p>
+              )}
+              <div className="pt-2 border-t border-[#4A2C20]/50 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
+                <span className="text-[#E8D8B8]">Total</span>
+                <span className="text-[#C59A4A]">
+                  {detailOrder.amountFcfa.toLocaleString("fr-FR")} FCFA{" "}
+                  <span className="text-emerald-400 text-xs font-semibold">
+                    (+{detailOrder.pointsEarned} pts)
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-1.5 text-xs">
+              <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                Paiement &amp; vérification
+              </p>
+              <p className="text-[#E8D8B8]">
+                <strong>Méthode :</strong> {detailOrder.paymentMethod ?? "Espèces en caisse"}
+              </p>
+              {detailOrder.iwopayOrderNumber && (
+                <p className="text-[#E8D8B8] font-mono break-all">
+                  <strong>N° IWOPAY :</strong> {detailOrder.iwopayOrderNumber}
+                </p>
+              )}
+              {detailOrder.receiptRef && (
+                <p className="text-[#E8D8B8] font-mono break-all">
+                  <strong>N° Ticket :</strong> {detailOrder.receiptRef}
+                </p>
+              )}
+              {detailOrder.rewardCodeUsed && (
+                <p className="text-emerald-300">
+                  <strong>Cadeau utilisé :</strong> {detailOrder.rewardCodeUsed}
+                </p>
+              )}
+              {detailOrder.promoCode && (
+                <p className="text-emerald-300">
+                  <strong>Code promo :</strong> {detailOrder.promoCode}
+                </p>
+              )}
+              {detailOrder.verifiedBy && (
+                <p className="text-emerald-300">
+                  <strong>Vérifié par :</strong> {detailOrder.verifiedBy}
+                  {detailOrder.verifiedAt
+                    ? ` (${new Date(detailOrder.verifiedAt).toLocaleString("fr-FR")})`
+                    : ""}
+                </p>
+              )}
+              {detailOrder.pointsCreditedAt && (
+                <p className="text-emerald-400">
+                  <strong>Points crédités :</strong>{" "}
+                  {new Date(detailOrder.pointsCreditedAt).toLocaleString("fr-FR")}
+                </p>
+              )}
+              {detailOrder.paymentProofUrl && (
+                <div className="pt-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={detailOrder.paymentProofUrl}
+                    alt="Capture paiement"
+                    onClick={() => setProofPreview(detailOrder.paymentProofUrl ?? null)}
+                    className="w-full max-h-56 object-contain rounded-xl border border-[#4A2C20]/60 bg-black/40 cursor-zoom-in"
+                  />
+                </div>
+              )}
+            </div>
+
+            {detailOrder.extraNotes && (
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 text-xs space-y-1">
+                <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Notes client
+                </p>
+                <p className="text-[#E8D8B8]/85 break-words">{detailOrder.extraNotes}</p>
+              </div>
+            )}
+
+            {detailOrder.supportNotes && detailOrder.supportNotes.length > 0 && (
+              <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 text-xs space-y-1.5">
+                <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Suivi &amp; messages
+                </p>
+                {detailOrder.supportNotes.map((n) => (
+                  <div key={n.id} className="border-b border-[#4A2C20]/30 last:border-0 pb-1.5 last:pb-0">
+                    <p className="text-[#E8D8B8]/85 break-words">
+                      <strong className="text-[#C59A4A]">{n.author} :</strong> {n.text}
+                    </p>
+                    <p className="text-[10px] text-[#E8D8B8]/40">
+                      {new Date(n.createdAt).toLocaleString("fr-FR")}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setDetailOrder(null)}
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-sm font-bold"
+            >
+              Fermer
+            </button>
           </div>
         </div>
       )}

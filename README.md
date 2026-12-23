@@ -10,9 +10,9 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-v4-38bdf8?logo=tailwindcss)](https://tailwindcss.com)
 [![Prisma](https://img.shields.io/badge/Prisma-6-2D3748?logo=prisma)](https://prisma.io)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres-3ECF8E?logo=supabase)](https://supabase.com)
-[![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-black?logo=vercel)](https://lacachette-nu.vercel.app)
+[![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-black?logo=vercel)](https://resto.chreolempire.com)
 
-[🌐 Site en ligne](https://lacachette-nu.vercel.app) · [🔧 Admin](https://lacachette-nu.vercel.app/admin) · [📋 Supabase](https://supabase.com/dashboard/project/knbbyasiowpsmcxhiyls)
+[🌐 Site en ligne](https://resto.chreolempire.com) · [🔧 Admin](https://resto.chreolempire.com/admin) · [📋 Supabase](https://supabase.com/dashboard/project/knbbyasiowpsmcxhiyls)
 
 </div>
 

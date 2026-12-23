@@ -46,9 +46,9 @@ export default function Navbar() {
             : "bg-transparent"
         }`}
       >
-        <div className="max-w-7xl mx-auto px-6 md:px-10 py-2 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-2 flex items-center justify-between gap-2">
           {/* Logo */}
-          <Link href="/" className="flex items-center gap-3 group shrink-0">
+          <Link href="/" className="flex items-center gap-2 sm:gap-3 group shrink-0 min-w-0">
             <Image
               src="/api/media/logo.webp"
               alt="LA CACHETTE"
@@ -56,13 +56,13 @@ export default function Navbar() {
               height={50}
               loading="eager"   // ← force le chargement immédiat (pas de lazy loading)
               priority          // ← indique que c'est une image critique pour le LCP
-              
+              className="w-10 h-10 sm:w-[50px] sm:h-[50px] shrink-0"
             />
-            <div className="flex flex-col">
-              <span className="text-xl md:text-2xl font-bold tracking-wider font-[family-name:var(--font-playfair)] text-[#C59A4A] group-hover:text-[#B86B32] transition-colors duration-300">
+            <div className="flex flex-col min-w-0">
+              <span className="text-lg sm:text-xl md:text-2xl font-bold tracking-wider font-[family-name:var(--font-playfair)] text-[#C59A4A] group-hover:text-[#B86B32] transition-colors duration-300 whitespace-nowrap">
                 LA CACHETTE
               </span>
-              <span className="text-[9px] tracking-[0.25em] text-[#E8D8B8]/40 uppercase">
+              <span className="text-[8px] sm:text-[9px] tracking-[0.2em] sm:tracking-[0.25em] text-[#E8D8B8]/40 uppercase whitespace-nowrap">
                 Ékié · Yaoundé
               </span>
             </div>
