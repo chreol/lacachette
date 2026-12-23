@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { CalendarDays, Users, LogOut, ExternalLink, UtensilsCrossed, Music, ImageIcon, Settings } from "lucide-react";
+import { CalendarDays, Users, LogOut, ExternalLink, UtensilsCrossed, Music, ImageIcon, Settings, LayoutDashboard, ShoppingBag } from "lucide-react";
 
 interface AdminNavProps {
   name: string;
@@ -22,6 +22,8 @@ export default function AdminNav({ name, role }: AdminNavProps) {
 
   const navItems = [
     { href: "/admin", label: "Réservations", icon: CalendarDays },
+    { href: "/admin/commandes", label: "Commandes", icon: ShoppingBag },
+    { href: "/admin/crm", label: "CRM Équipes", icon: LayoutDashboard },
     { href: "/admin/carte", label: "Carte", icon: UtensilsCrossed },
     { href: "/admin/soirees", label: "Soirées", icon: Music },
     { href: "/admin/medias", label: "Images", icon: ImageIcon },

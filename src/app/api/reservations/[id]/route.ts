@@ -6,7 +6,7 @@ import { fromPrismaSpaceChoice, statusLabels, spaceLabels } from "@/lib/reservat
 import { sendEmail } from "@/lib/email";
 import { buildWhatsAppLink } from "@/lib/whatsapp";
 import { buildStatusUpdateClientEmail } from "@/lib/email-templates";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 
 export async function PATCH(
   request: NextRequest,
@@ -89,17 +89,20 @@ export async function PATCH(
   };
   const emoji = statusEmoji[status] ?? '🔔';
 
+  const safeName = escapeTelegramHtml(existing.name);
+  const safePhone = escapeTelegramHtml(existing.phone);
+  const safeNote = statusNote ? escapeTelegramHtml(statusNote) : null;
   const statusTelegramMsg = [
     `${emoji} <b>Statut mis à jour — La Cachette</b>`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `👤 <b>Client :</b> ${existing.name}`,
-    `📞 <b>Tél :</b> ${existing.phone}`,
+    `👤 <b>Client :</b> ${safeName}`,
+    `📞 <b>Tél :</b> ${safePhone}`,
     `📲 <b>WhatsApp :</b> <a href="https://wa.me/${existing.phone.replace(/[^\d]/g, '')}">+${existing.phone.replace(/[^\d]/g, '')}</a>`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `📋 <b>Statut :</b> ${previousStatusLabel} → <b>${statusLabel}</b>`,
-    `📅 <b>Date :</b> ${updated.date} à ${updated.time}`,
+    `📅 <b>Date :</b> ${escapeTelegramHtml(updated.date)} à ${escapeTelegramHtml(updated.time)}`,
     `👥 <b>Convives :</b> ${existing.guests}`,
-    statusNote ? `📝 <b>Note :</b> <i>${statusNote}</i>` : null,
+    safeNote ? `📝 <b>Note :</b> <i>${safeNote}</i>` : null,
     `━━━━━━━━━━━━━━━━━━━━`,
     whatsappLink ? `📲 <a href="${whatsappLink}">Contacter le client sur WhatsApp</a>` : null,
     `🔧 <a href="${process.env.ADMIN_URL ?? "https://resto.chreolempire.com/admin"}">Gérer dans l'Admin</a>`,

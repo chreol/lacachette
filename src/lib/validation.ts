@@ -3,12 +3,28 @@ import { addDaysYmd, isClosedDate, ymdInYaounde } from "@/lib/opening-hours";
 
 export const spaceChoiceValues = ["terrasse", "salle", "vip", "privatisation-vip"] as const;
 
+const RESERVATION_NAME_PATTERN = /^[\p{L}][\p{L}\p{M}'’.\- ]{1,99}$/u;
+const BLOCKED_EMAIL_DOMAINS = new Set(["example.com", "example.org", "test.com"]);
+
+export function isPlausiblePhone(phone: string): boolean {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) return false;
+  if (/^(\d)\1+$/.test(digits)) return false;
+  return !/(\d)\1{6,}/.test(digits);
+}
+
 export const reservationInputSchema = z.object({
-  name: z.string().trim().min(2, "Nom trop court").max(100),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Nom trop court")
+    .max(100)
+    .regex(RESERVATION_NAME_PATTERN, "Nom invalide"),
   phone: z
     .string()
     .trim()
-    .regex(/^\+?[0-9\s]{8,20}$/, "Numéro de téléphone invalide"),
+    .regex(/^\+?[0-9\s]{8,20}$/, "Numéro de téléphone invalide")
+    .refine(isPlausiblePhone, "Numéro de téléphone invalide"),
   email: z
     .union([z.literal(""), z.string().trim().email("Email invalide")])
     .optional()
@@ -17,8 +33,32 @@ export const reservationInputSchema = z.object({
   time: z.string().trim().min(1, "Heure requise"),
   guests: z.coerce.number().int().min(1).max(50),
   space: z.enum(spaceChoiceValues),
-  message: z.string().trim().max(1000).optional(),
+  message: z
+    .string()
+    .trim()
+    .max(1000)
+    .optional()
+    .refine((value) => !value || !/[<>]/.test(value), "Message invalide"),
 }).superRefine((data, ctx) => {
+  if (/^(qa|test)\b/i.test(data.name)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Nom invalide",
+      path: ["name"],
+    });
+  }
+
+  if (data.email) {
+    const domain = data.email.split("@")[1]?.toLowerCase() ?? "";
+    if (BLOCKED_EMAIL_DOMAINS.has(domain)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Email invalide",
+        path: ["email"],
+      });
+    }
+  }
+
   // Validate that the date is not in the past
   const today = ymdInYaounde();
   if (data.date < today) {

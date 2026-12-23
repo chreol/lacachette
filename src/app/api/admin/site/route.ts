@@ -21,6 +21,12 @@ export async function PUT(request: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: "Accès refusé" }, { status: 403 });
   }
+  if (session.role !== "ADMIN") {
+    return NextResponse.json(
+      { error: "Seul un administrateur peut modifier les informations du site" },
+      { status: 403 },
+    );
+  }
 
   let body: unknown;
   try {

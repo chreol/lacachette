@@ -7,7 +7,7 @@ import { DEFAULT_SITE_CONTENT, type SiteContent } from "@/lib/site-content";
 const inputClass =
   "w-full bg-[#171310] border border-[#4A2C20] rounded-lg px-3 py-2 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]";
 
-export default function SiteAdmin() {
+export default function SiteAdmin({ readOnly = false }: { readOnly?: boolean }) {
   const [site, setSite] = useState<SiteContent>(DEFAULT_SITE_CONTENT);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -60,9 +60,15 @@ export default function SiteAdmin() {
 
   return (
     <form onSubmit={submit} className="space-y-8">
+      {readOnly && (
+        <div className="bg-amber-950/40 border border-amber-700/50 text-amber-200 rounded-xl px-4 py-3 text-xs">
+          Mode lecture seule (compte Staff) : vous pouvez consulter les informations du site sans les modifier.
+        </div>
+      )}
       {error && <p className="text-sm text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-4 py-3">{error}</p>}
       {ok && <p className="text-sm text-green-300 bg-green-500/10 border border-green-500/30 rounded-xl px-4 py-3">{ok}</p>}
 
+      <fieldset disabled={readOnly} className="space-y-8 disabled:opacity-80">
       <section className="space-y-3">
         <h2 className="text-[#C59A4A] font-semibold">Accueil</h2>
         <input className={inputClass} value={site.heroTitle} onChange={(e) => setSite({ ...site, heroTitle: e.target.value })} placeholder="Titre hero" />
@@ -125,13 +131,16 @@ export default function SiteAdmin() {
         ))}
       </section>
 
-      <button
-        type="submit"
-        disabled={saving}
-        className="px-5 py-2.5 rounded-lg bg-[#C59A4A] text-[#171310] text-sm font-semibold disabled:opacity-60"
-      >
-        {saving ? "Enregistrement…" : "Enregistrer le site"}
-      </button>
+      </fieldset>
+      {!readOnly && (
+        <button
+          type="submit"
+          disabled={saving}
+          className="px-5 py-2.5 rounded-lg bg-[#C59A4A] text-[#171310] text-sm font-semibold disabled:opacity-60"
+        >
+          {saving ? "Enregistrement…" : "Enregistrer le site"}
+        </button>
+      )}
     </form>
   );
 }

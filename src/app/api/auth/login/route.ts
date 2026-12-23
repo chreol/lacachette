@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, verifyPassword } from "@/lib/auth";
 import { loginSchema } from "@/lib/validation";
-import { sendEmail } from "@/lib/email";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { escapeHtml, sendEmail } from "@/lib/email";
+import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
+import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import type { OtpChannel } from "@/lib/crm-types";
 
 function generateOtp(): string {
   return Math.floor(100000 + Math.random() * 900000).toString();
@@ -23,10 +25,33 @@ export async function POST(request: NextRequest) {
   }
 
   const { email, password } = parsed.data;
+  const rawObj = (body ?? {}) as { otpChannel?: unknown; telegramChatId?: unknown };
+  const requestedChannel: OtpChannel | undefined =
+    rawObj.otpChannel === "telegram" || rawObj.otpChannel === "email"
+      ? rawObj.otpChannel
+      : undefined;
+  const requestedChatId =
+    typeof rawObj.telegramChatId === "string" ? rawObj.telegramChatId.trim() : undefined;
 
   const user = await prisma.staffUser.findUnique({ where: { email } });
   if (!user || !(await verifyPassword(password, user.passwordHash))) {
     return NextResponse.json({ error: "Identifiants incorrects" }, { status: 401 });
+  }
+
+  // Résoudre et sauvegarder le choix 2FA du membre (Email ou Telegram)
+  const crm = await getCrmData();
+  const existingPref = crm.staffAuthPrefs[user.email];
+  const channel: OtpChannel = requestedChannel ?? existingPref?.channel ?? "email";
+  const telegramChatId = requestedChatId || existingPref?.telegramChatId || "";
+
+  if (requestedChannel || requestedChatId) {
+    await saveCrmData({
+      ...crm,
+      staffAuthPrefs: {
+        ...crm.staffAuthPrefs,
+        [user.email]: { channel, telegramChatId: telegramChatId || undefined },
+      },
+    }).catch(() => {});
   }
 
   // Generate 6-digit OTP
@@ -48,7 +73,7 @@ export async function POST(request: NextRequest) {
         <p style="margin:6px 0 0;color:#E8D8B8;font-size:13px;font-style:italic;">Administration</p>
       </div>
       <div style="padding:36px 30px;text-align:center;">
-        <p style="margin:0 0 8px;color:#E8D8B8;font-size:16px;">Bonjour <strong>${user.name}</strong>,</p>
+        <p style="margin:0 0 8px;color:#E8D8B8;font-size:16px;">Bonjour <strong>${escapeHtml(user.name)}</strong>,</p>
         <p style="margin:0 0 28px;color:#E8D8B8/70;font-size:14px;color:#b0a090;">Voici votre code de connexion à usage unique :</p>
         <div style="display:inline-block;background:#4A2C20;border:2px solid #C59A4A;border-radius:12px;padding:18px 36px;margin:0 auto;">
           <span style="font-family:monospace;font-size:36px;font-weight:bold;color:#C59A4A;letter-spacing:10px;">${otp}</span>
@@ -63,17 +88,19 @@ export async function POST(request: NextRequest) {
     </body></html>
   `;
 
-  await sendEmail({
-    to: [{ email: user.email, name: user.name }],
-    subject: `🔐 Votre code de connexion : ${otp}`,
-    html: emailHtml,
-  });
+  if (channel === "email") {
+    await sendEmail({
+      to: [{ email: user.email, name: user.name }],
+      subject: `🔐 Votre code de connexion : ${otp}`,
+      html: emailHtml,
+    });
+  } else {
+    await sendTelegramMessage(
+      `🔐 <b>Code de connexion admin</b>\n\nBonjour <b>${escapeTelegramHtml(user.name)}</b>,\n\nVotre code OTP : <code>${escapeTelegramHtml(otp)}</code>\n\nExpire dans 5 minutes.`,
+      "HTML",
+      telegramChatId || undefined,
+    );
+  }
 
-  // Also send via Telegram as backup
-  await sendTelegramMessage(
-    `🔐 <b>Code de connexion admin</b>\n\nBonjour <b>${user.name}</b>,\n\nVotre code OTP : <code>${otp}</code>\n\nExpire dans 5 minutes.`,
-    "HTML"
-  );
-
-  return NextResponse.json({ step: "otp", email: user.email });
+  return NextResponse.json({ step: "otp", email: user.email, channel });
 }

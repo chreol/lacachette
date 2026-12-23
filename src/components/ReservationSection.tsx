@@ -7,6 +7,7 @@ import { User, Mail, Calendar, Clock, Users, MapPin, MessageSquare, Send, Loader
 import Image from 'next/image';
 import { liveEvents as fallbackEvents, ReservationForm, type LiveEvent } from '@/types/restaurant';
 import { addDaysYmd, isClosedDate, weekdayFromYmd, ymdInYaounde } from '@/lib/opening-hours';
+import WhatsAppPhoneField from '@/components/WhatsAppPhoneField';
 
 interface SlotAvailability {
   time: string;
@@ -88,6 +89,7 @@ export default function ReservationSection({ events = fallbackEvents }: { events
   const [clientWhatsApp, setClientWhatsApp] = useState<string | null>(null);
   // Clé de rafraîchissement : s'incrémente après chaque réservation pour forcer le re-fetch des créneaux
   const [slotRefreshKey, setSlotRefreshKey] = useState(0);
+  const [phoneFieldKey, setPhoneFieldKey] = useState(0);
 
   const dates = generateDateOptions(formState.date || selectedEvent?.date);
   const eventPrefillDone = useRef(false);
@@ -242,6 +244,7 @@ export default function ReservationSection({ events = fallbackEvents }: { events
                   onClick={() => {
                     setIsSuccess(false);
                     setClientWhatsApp(null);
+                    setPhoneFieldKey((key) => key + 1);
                     setFormState({ name: '', phone: '', email: '', date: '', time: '', guests: 2, space: 'salle', message: '' });
                   }}
                   className="px-6 py-2 bg-[#4A2C20] text-[#E8D8B8] rounded-lg hover:bg-[#C59A4A] hover:text-[#171310] transition-colors duration-300 text-sm font-medium"
@@ -264,30 +267,10 @@ export default function ReservationSection({ events = fallbackEvents }: { events
                   />
                 </div>
 
-                {/* Row 2: WhatsApp — pleine largeur avec logo + message info */}
-                <div className="flex flex-col gap-1.5">
-                  <div className="relative">
-                    <Image
-                      src="/api/media/whatsapp-official.webp"
-                      alt="WhatsApp"
-                      width={20}
-                      height={20}
-                      className="absolute left-4 top-1/2 -translate-y-1/2"
-                    />
-                    <input
-                      type="tel"
-                      required
-                      placeholder="+237 6XX XXX XXX"
-                      maxLength={15}
-                      value={formState.phone}
-                      onChange={(e) => setFormState({ ...formState, phone: e.target.value })}
-                      className={inputClassName}
-                    />
-                  </div>
-                  <span className="block w-full text-xs text-[#E8D8B8]/40 pl-1">
-                    Ce numéro doit être actif sur WhatsApp — nous vous contacterons via ce canal.
-                  </span>
-                </div>
+                <WhatsAppPhoneField
+                  key={phoneFieldKey}
+                  onChange={(phone) => setFormState((prev) => ({ ...prev, phone }))}
+                />
 
                 {/* Row 3: Email — pleine largeur */}
                 <div className="relative">

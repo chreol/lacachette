@@ -1,12 +1,21 @@
 const TELEGRAM_API = "https://api.telegram.org";
 
+/** Échappe un texte avant de l'insérer dans un message Telegram en HTML. */
+export function escapeTelegramHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 /** Best-effort : n'importe quelle erreur est loggée mais ne doit jamais casser le flux de réservation. */
 export async function sendTelegramMessage(
   text: string,
-  parseMode: "HTML" | "Markdown" | "MarkdownV2" | "none" = "HTML"
+  parseMode: "HTML" | "Markdown" | "MarkdownV2" | "none" = "HTML",
+  overrideChatId?: string
 ): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
+  const chatId = overrideChatId?.trim() || process.env.TELEGRAM_CHAT_ID;
 
   if (!token || !chatId) {
     console.error(

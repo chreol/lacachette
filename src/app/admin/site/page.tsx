@@ -19,7 +19,7 @@ export default async function AdminSitePage() {
             Textes d’accueil, contact, réseaux, horaires et Maps — sans passer par le code.
           </p>
         </div>
-        <SiteAdmin />
+        <SiteAdmin readOnly={session.role !== "ADMIN"} />
       </main>
     </>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import Image from "next/image";
 
@@ -9,6 +10,9 @@ const navLinks = [
   { label: "Nos Espaces", href: "/#spaces" },
   { label: "La Carte", href: "/carte" },
   { label: "Événements", href: "/soirees" },
+  { label: "Équipe", href: "/equipe" },
+  { label: "Avis & Chat", href: "/avis-chat" },
+  { label: "Fidélité", href: "/fidelite" },
   { label: "Contact", href: "/#contact" },
 ];
 
@@ -44,7 +48,7 @@ export default function Navbar() {
       >
         <div className="max-w-7xl mx-auto px-6 md:px-10 py-2 flex items-center justify-between">
           {/* Logo */}
-          <a href="/" className="flex items-center gap-3 group shrink-0">
+          <Link href="/" className="flex items-center gap-3 group shrink-0">
             <Image
               src="/api/media/logo.webp"
               alt="LA CACHETTE"
@@ -62,7 +66,7 @@ export default function Navbar() {
                 Ékié · Yaoundé
               </span>
             </div>
-          </a>
+          </Link>
 
           {/* Desktop Nav */}
           <div className="hidden lg:flex items-center gap-8">

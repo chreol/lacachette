@@ -1,0 +1,1490 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, FormEvent } from "react";
+import {
+  Users,
+  Calendar,
+  AlertTriangle,
+  Star,
+  MessageSquare,
+  Search,
+  Plus,
+  Download,
+  Upload,
+  Undo2,
+  CheckCircle2,
+  Play,
+  Edit3,
+  Sparkles,
+  LayoutDashboard,
+  X,
+} from "lucide-react";
+import {
+  CRM_LOCAL_STORAGE_KEY,
+  EMPTY_CRM_DATA,
+  createSampleCrmData,
+  normalizeCrmData,
+  type Complaint,
+  type ComplaintSeverity,
+  type ComplaintStatus,
+  type CrmData,
+  type Shift,
+  type ShiftStatus,
+  type Team,
+  type Worker,
+  type WorkerStatus,
+} from "@/lib/crm-types";
+import WorkerDetailModal from "@/components/admin/WorkerDetailModal";
+import PublicWorkerChat from "@/components/chat/PublicWorkerChat";
+import CrmInsightsWidgets from "@/components/admin/CrmInsightsWidgets";
+
+type TabId = "overview" | "teams" | "planning" | "complaints" | "reviews" | "chat";
+
+interface ToastState {
+  message: string;
+  previousData: CrmData | null;
+}
+
+export default function CrmDashboard() {
+  const [data, setData] = useState<CrmData>(EMPTY_CRM_DATA);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [search, setSearch] = useState("");
+  const [dayFilter, setDayFilter] = useState("");
+  const [complaintFilter, setComplaintFilter] = useState<"all" | ComplaintStatus>("all");
+
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modales d'ajout / édition
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [teamForm, setTeamForm] = useState({ name: "", color: "#C59A4A" });
+
+  const [workerModalOpen, setWorkerModalOpen] = useState(false);
+  const [editingWorker, setEditingWorker] = useState<Worker | null>(null);
+  const [workerForm, setWorkerForm] = useState<{
+    name: string;
+    role: string;
+    teamId: string;
+    phone: string;
+    status: WorkerStatus;
+    performanceScore: number;
+    onTimeRate: number;
+    completedTasks: number;
+  }>({
+    name: "",
+    role: "",
+    teamId: "",
+    phone: "",
+    status: "actif",
+    performanceScore: 90,
+    onTimeRate: 95,
+    completedTasks: 0,
+  });
+
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [editingShift, setEditingShift] = useState<Shift | null>(null);
+  const [shiftForm, setShiftForm] = useState<{
+    workerId: string;
+    day: string;
+    start: string;
+    end: string;
+    station: string;
+    status: ShiftStatus;
+    note: string;
+  }>({
+    workerId: "",
+    day: new Date().toISOString().slice(0, 10),
+    start: "18:00",
+    end: "23:30",
+    station: "Salle principale",
+    status: "planifié",
+    note: "",
+  });
+
+  const [complaintModalOpen, setComplaintModalOpen] = useState(false);
+  const [complaintForm, setComplaintForm] = useState<{
+    title: string;
+    clientName: string;
+    description: string;
+    severity: ComplaintSeverity;
+    workerId: string;
+  }>({ title: "", clientName: "", description: "", severity: "moyenne", workerId: "" });
+
+  const showToast = useCallback((message: string, previousData: CrmData | null) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ message, previousData });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 6000);
+  }, []);
+
+  const persistData = useCallback(
+    async (next: CrmData, toastMessage?: string, previousOverride?: CrmData | null) => {
+      const normalized = normalizeCrmData(next);
+      const prevSnapshot = previousOverride === undefined ? data : previousOverride;
+      setData(normalized);
+      try {
+        localStorage.setItem(CRM_LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore quota errors
+      }
+      if (toastMessage) {
+        showToast(toastMessage, prevSnapshot);
+      }
+
+      setSaving(true);
+      try {
+        const res = await fetch("/api/crm", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data: normalized }),
+        });
+        if (!res.ok) throw new Error("Erreur sauvegarde");
+      } catch {
+        showToast("Sauvegardé localement (synchro serveur en attente).", prevSnapshot);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [data, showToast],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const res = await fetch("/api/crm", { cache: "no-store" });
+        if (!res.ok) throw new Error("Erreur API");
+        const json = (await res.json()) as { data?: unknown };
+        const normalized = normalizeCrmData(json.data);
+        if (!active) return;
+        setData(normalized);
+        try {
+          localStorage.setItem(CRM_LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore
+        }
+      } catch {
+        try {
+          const raw = localStorage.getItem(CRM_LOCAL_STORAGE_KEY);
+          if (raw && active) {
+            setData(normalizeCrmData(JSON.parse(raw)));
+          }
+        } catch {
+          // ignore
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleUndo = () => {
+    if (!toast?.previousData) return;
+    const restored = toast.previousData;
+    setToast(null);
+    void persistData(restored, "Modification annulée.", null);
+  };
+
+  const handleLoadSample = () => {
+    const sample = createSampleCrmData();
+    void persistData(sample, "Exemple restaurant chargé !");
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `lacachette-crm-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = normalizeCrmData(JSON.parse(text));
+      await persistData(parsed, "Import JSON effectué !");
+    } catch {
+      showToast("Fichier JSON invalide.", null);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  // Lookups
+  const teamById = useMemo(() => {
+    const map = new Map<string, Team>();
+    for (const t of data.teams) map.set(t.id, t);
+    return map;
+  }, [data.teams]);
+
+  const workerById = useMemo(() => {
+    const map = new Map<string, Worker>();
+    for (const w of data.workers) map.set(w.id, w);
+    return map;
+  }, [data.workers]);
+
+  // KPIs
+  const kpis = useMemo(() => {
+    const activeWorkers = data.workers.filter((w) => w.status === "actif").length;
+    const today = new Date().toISOString().slice(0, 10);
+    const todayShifts = data.shifts.filter((s) => s.day === today || s.status === "en_cours").length;
+    const openComplaints = data.complaints.filter((c) => c.status !== "résolue").length;
+    const avgScore = data.workers.length
+      ? Math.round(data.workers.reduce((s, w) => s + w.performanceScore, 0) / data.workers.length)
+      : 0;
+    const avgRating = data.reviews.length
+      ? (data.reviews.reduce((s, r) => s + r.rating, 0) / data.reviews.length).toFixed(1)
+      : "—";
+    return { activeWorkers, todayShifts, openComplaints, avgScore, avgRating };
+  }, [data]);
+
+  const q = search.trim().toLowerCase();
+
+  const filteredWorkers = useMemo(() => {
+    if (!q) return data.workers;
+    return data.workers.filter((w) => {
+      const tName = teamById.get(w.teamId)?.name.toLowerCase() ?? "";
+      return (
+        w.name.toLowerCase().includes(q) ||
+        w.role.toLowerCase().includes(q) ||
+        tName.includes(q)
+      );
+    });
+  }, [data.workers, q, teamById]);
+
+  const filteredShifts = useMemo(() => {
+    return data.shifts.filter((sh) => {
+      if (dayFilter && sh.day !== dayFilter) return false;
+      if (!q) return true;
+      const wName = workerById.get(sh.workerId)?.name.toLowerCase() ?? "";
+      return (
+        wName.includes(q) ||
+        sh.station.toLowerCase().includes(q) ||
+        sh.note.toLowerCase().includes(q) ||
+        sh.day.includes(q)
+      );
+    });
+  }, [data.shifts, dayFilter, q, workerById]);
+
+  const filteredComplaints = useMemo(() => {
+    return data.complaints.filter((c) => {
+      if (complaintFilter !== "all" && c.status !== complaintFilter) return false;
+      if (!q) return true;
+      const wName = workerById.get(c.workerId)?.name.toLowerCase() ?? "";
+      return (
+        c.title.toLowerCase().includes(q) ||
+        c.clientName.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        wName.includes(q)
+      );
+    });
+  }, [data.complaints, complaintFilter, q, workerById]);
+
+  const filteredReviews = useMemo(() => {
+    if (!q) return data.reviews;
+    return data.reviews.filter((r) => {
+      const wName = workerById.get(r.workerId)?.name.toLowerCase() ?? "";
+      return (
+        r.author.toLowerCase().includes(q) ||
+        r.comment.toLowerCase().includes(q) ||
+        wName.includes(q)
+      );
+    });
+  }, [data.reviews, q, workerById]);
+
+  // Handlers CRUD
+  const handleAddTeam = (e: FormEvent) => {
+    e.preventDefault();
+    if (!teamForm.name.trim()) return;
+    const newTeam: Team = {
+      id: `team-${crypto.randomUUID().slice(0, 6)}`,
+      name: teamForm.name.trim(),
+      color: teamForm.color || "#C59A4A",
+    };
+    void persistData({ ...data, teams: [...data.teams, newTeam] }, `Équipe « ${newTeam.name} » ajoutée.`);
+    setTeamForm({ name: "", color: "#C59A4A" });
+    setTeamModalOpen(false);
+  };
+
+  const openCreateWorker = () => {
+    setEditingWorker(null);
+    setWorkerForm({
+      name: "",
+      role: "",
+      teamId: data.teams[0]?.id ?? "",
+      phone: "",
+      status: "actif",
+      performanceScore: 90,
+      onTimeRate: 95,
+      completedTasks: 0,
+    });
+    setWorkerModalOpen(true);
+  };
+
+  const openEditWorker = (w: Worker) => {
+    setEditingWorker(w);
+    setWorkerForm({
+      name: w.name,
+      role: w.role,
+      teamId: w.teamId,
+      phone: w.phone,
+      status: w.status,
+      performanceScore: w.performanceScore,
+      onTimeRate: w.onTimeRate,
+      completedTasks: w.completedTasks,
+    });
+    setWorkerModalOpen(true);
+  };
+
+  const handleSaveWorker = (e: FormEvent) => {
+    e.preventDefault();
+    if (!workerForm.name.trim() || !workerForm.role.trim()) return;
+    if (editingWorker) {
+      const nextWorkers = data.workers.map((w) =>
+        w.id === editingWorker.id
+          ? {
+              ...w,
+              name: workerForm.name.trim(),
+              role: workerForm.role.trim(),
+              teamId: workerForm.teamId || w.teamId,
+              phone: workerForm.phone.trim(),
+              status: workerForm.status,
+              performanceScore: Math.max(0, Math.min(100, Number(workerForm.performanceScore) || 0)),
+              onTimeRate: Math.max(0, Math.min(100, Number(workerForm.onTimeRate) || 0)),
+              completedTasks: Math.max(0, Number(workerForm.completedTasks) || 0),
+            }
+          : w,
+      );
+      void persistData(
+        { ...data, workers: nextWorkers },
+        `Informations de ${workerForm.name.trim()} mises à jour.`,
+      );
+    } else {
+      const newWorker: Worker = {
+        id: `w-${crypto.randomUUID().slice(0, 6)}`,
+        name: workerForm.name.trim(),
+        role: workerForm.role.trim(),
+        teamId: workerForm.teamId || data.teams[0]?.id || "",
+        phone: workerForm.phone.trim(),
+        performanceScore: Math.max(0, Math.min(100, Number(workerForm.performanceScore) || 90)),
+        onTimeRate: Math.max(0, Math.min(100, Number(workerForm.onTimeRate) || 95)),
+        completedTasks: Math.max(0, Number(workerForm.completedTasks) || 0),
+        status: workerForm.status,
+      };
+      void persistData(
+        { ...data, workers: [...data.workers, newWorker] },
+        `${newWorker.name} ajouté à l'équipe.`,
+      );
+    }
+    setEditingWorker(null);
+    setWorkerModalOpen(false);
+  };
+
+  const openCreateShift = () => {
+    setEditingShift(null);
+    setShiftForm({
+      workerId: data.workers[0]?.id ?? "",
+      day: dayFilter || new Date().toISOString().slice(0, 10),
+      start: "18:00",
+      end: "23:30",
+      station: "Salle principale",
+      status: "planifié",
+      note: "",
+    });
+    setShiftModalOpen(true);
+  };
+
+  const openEditShift = (sh: Shift) => {
+    setEditingShift(sh);
+    setShiftForm({
+      workerId: sh.workerId,
+      day: sh.day,
+      start: sh.start,
+      end: sh.end,
+      station: sh.station,
+      status: sh.status,
+      note: sh.note,
+    });
+    setShiftModalOpen(true);
+  };
+
+  const handleSaveShift = (e: FormEvent) => {
+    e.preventDefault();
+    if (!shiftForm.workerId || !shiftForm.day) return;
+
+    if (editingShift) {
+      const scheduleChanged =
+        editingShift.workerId !== shiftForm.workerId ||
+        editingShift.day !== shiftForm.day ||
+        editingShift.start !== shiftForm.start ||
+        editingShift.end !== shiftForm.end ||
+        editingShift.station !== shiftForm.station;
+
+      const nextStatus: ShiftStatus =
+        scheduleChanged && shiftForm.status === editingShift.status ? "modifié" : shiftForm.status;
+
+      const nextShifts = data.shifts.map((s) =>
+        s.id === editingShift.id
+          ? { ...s, ...shiftForm, status: nextStatus }
+          : s,
+      );
+      void persistData(
+        { ...data, shifts: nextShifts },
+        scheduleChanged ? "Shift modifié (statut passé à « modifié »)." : "Shift mis à jour.",
+      );
+    } else {
+      const newShift: Shift = {
+        id: `sh-${crypto.randomUUID().slice(0, 6)}`,
+        ...shiftForm,
+      };
+      void persistData({ ...data, shifts: [...data.shifts, newShift] }, "Nouveau shift planifié.");
+    }
+    setShiftModalOpen(false);
+    setEditingShift(null);
+  };
+
+  const handleQuickShiftStatus = (shiftId: string, status: ShiftStatus) => {
+    const nextShifts = data.shifts.map((s) => (s.id === shiftId ? { ...s, status } : s));
+    void persistData({ ...data, shifts: nextShifts }, `Shift marqué « ${status} ».`);
+  };
+
+  const handleAddComplaint = (e: FormEvent) => {
+    e.preventDefault();
+    if (!complaintForm.title.trim()) return;
+    const newComplaint: Complaint = {
+      id: `cmp-${crypto.randomUUID().slice(0, 6)}`,
+      title: complaintForm.title.trim(),
+      clientName: complaintForm.clientName.trim() || "Client",
+      description: complaintForm.description.trim(),
+      severity: complaintForm.severity,
+      status: complaintForm.workerId ? "en_cours" : "nouvelle",
+      workerId: complaintForm.workerId,
+      createdAt: new Date().toISOString(),
+    };
+    void persistData({ ...data, complaints: [newComplaint, ...data.complaints] }, "Plainte enregistrée.");
+    setComplaintForm({ title: "", clientName: "", description: "", severity: "moyenne", workerId: "" });
+    setComplaintModalOpen(false);
+  };
+
+  const handleAssignComplaint = (complaintId: string, workerId: string) => {
+    const wName = workerById.get(workerId)?.name ?? "Équipier";
+    const nextComplaints = data.complaints.map((c) =>
+      c.id === complaintId
+        ? {
+            ...c,
+            workerId,
+            status: c.status === "nouvelle" ? ("en_cours" as ComplaintStatus) : c.status,
+          }
+        : c,
+    );
+    void persistData({ ...data, complaints: nextComplaints }, `Plainte assignée à ${wName}.`);
+  };
+
+  const handleResolveComplaint = (complaintId: string) => {
+    const nextComplaints = data.complaints.map((c) =>
+      c.id === complaintId ? { ...c, status: "résolue" as ComplaintStatus } : c,
+    );
+    void persistData({ ...data, complaints: nextComplaints }, "Plainte marquée comme résolue.");
+  };
+
+  const selectedWorker = selectedWorkerId ? workerById.get(selectedWorkerId) ?? null : null;
+
+  const tabs: { id: TabId; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
+    { id: "overview", label: "Vue d'ensemble", icon: LayoutDashboard },
+    { id: "teams", label: "Équipes & Staff", icon: Users, badge: data.workers.length },
+    { id: "planning", label: "Planning", icon: Calendar, badge: data.shifts.length },
+    { id: "complaints", label: "Plaintes", icon: AlertTriangle, badge: kpis.openComplaints },
+    { id: "reviews", label: "Avis", icon: Star, badge: data.reviews.length },
+    { id: "chat", label: "Chat Staff", icon: MessageSquare, badge: data.chatMessages.length },
+  ];
+
+  if (loading) {
+    return (
+      <div className="py-20 text-center text-[#E8D8B8]/50 text-sm">
+        Chargement du CRM restaurant…
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[#E8D8B8]/50 text-xs">
+            <span>Équipiers actifs</span>
+            <Users className="w-4 h-4 text-[#C59A4A]" />
+          </div>
+          <p className="text-2xl font-bold text-[#E8D8B8] mt-2">
+            {kpis.activeWorkers} <span className="text-sm font-normal text-[#E8D8B8]/40">/ {data.workers.length}</span>
+          </p>
+          <p className="text-[11px] text-[#C59A4A] mt-1">Score moy. {kpis.avgScore}%</p>
+        </div>
+
+        <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[#E8D8B8]/50 text-xs">
+            <span>Shifts actifs / jour</span>
+            <Calendar className="w-4 h-4 text-[#C59A4A]" />
+          </div>
+          <p className="text-2xl font-bold text-[#E8D8B8] mt-2">{kpis.todayShifts}</p>
+          <p className="text-[11px] text-[#E8D8B8]/45 mt-1">{data.shifts.length} shifts planifiés</p>
+        </div>
+
+        <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[#E8D8B8]/50 text-xs">
+            <span>Plaintes ouvertes</span>
+            <AlertTriangle className="w-4 h-4 text-amber-400" />
+          </div>
+          <p className="text-2xl font-bold text-amber-300 mt-2">{kpis.openComplaints}</p>
+          <p className="text-[11px] text-[#E8D8B8]/45 mt-1">{data.complaints.length} au total</p>
+        </div>
+
+        <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[#E8D8B8]/50 text-xs">
+            <span>Satisfaction avis</span>
+            <Star className="w-4 h-4 text-[#C59A4A]" />
+          </div>
+          <p className="text-2xl font-bold text-[#C59A4A] mt-2">{kpis.avgRating}/5</p>
+          <p className="text-[11px] text-[#E8D8B8]/45 mt-1">{data.reviews.length} avis clients</p>
+        </div>
+      </div>
+
+      {/* Barre outils : Recherche + Export/Import + Sample */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-3 sm:p-4">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-[#C59A4A]/60 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Rechercher un équipier, un shift, une plainte, un avis..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl pl-10 pr-4 py-2.5 text-sm text-[#E8D8B8] placeholder:text-[#E8D8B8]/30 focus:border-[#C59A4A] outline-none"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {data.workers.length === 0 && (
+            <button
+              type="button"
+              onClick={handleLoadSample}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] text-xs font-bold hover:opacity-90"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              + Charger exemple restaurant
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs text-[#E8D8B8]/80 hover:border-[#C59A4A]/50"
+          >
+            <Download className="w-3.5 h-3.5 text-[#C59A4A]" />
+            Export JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs text-[#E8D8B8]/80 hover:border-[#C59A4A]/50"
+          >
+            <Upload className="w-3.5 h-3.5 text-[#C59A4A]" />
+            Import JSON
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            onChange={(e) => void handleImportJson(e)}
+            className="hidden"
+          />
+          {saving && <span className="text-[11px] text-[#C59A4A]">Synchro…</span>}
+        </div>
+      </div>
+
+      {/* Onglets segmentés */}
+      <div className="flex items-center gap-1.5 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-1.5 overflow-x-auto">
+        {tabs.map(({ id, label, icon: Icon, badge }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-all ${
+                active
+                  ? "bg-[#C59A4A] text-[#171310] font-bold shadow"
+                  : "text-[#E8D8B8]/65 hover:text-[#E8D8B8] hover:bg-[#4A2C20]/30"
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+              {typeof badge === "number" && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                    active ? "bg-[#171310]/20 text-[#171310]" : "bg-[#4A2C20]/60 text-[#C59A4A]"
+                  }`}
+                >
+                  {badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── TAB 1 : VUE D'ENSEMBLE ── */}
+      {activeTab === "overview" && (
+        <div className="space-y-5">
+          <CrmInsightsWidgets
+            workers={data.workers}
+            shifts={data.shifts}
+            complaints={data.complaints}
+            reviews={data.reviews}
+            onSelectWorker={(id) => setSelectedWorkerId(id)}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="lg:col-span-2 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                Équipe (clic = Fiche 360°)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setWorkerModalOpen(true)}
+                className="inline-flex items-center gap-1 text-xs text-[#C59A4A] hover:underline"
+              >
+                <Plus className="w-3.5 h-3.5" /> Nouvel équipier
+              </button>
+            </div>
+
+            {filteredWorkers.length === 0 ? (
+              <div className="text-center py-8 space-y-3">
+                <p className="text-sm text-[#E8D8B8]/45">Aucun travailleur enregistré.</p>
+                <button
+                  type="button"
+                  onClick={handleLoadSample}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> + Charger exemple restaurant
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {filteredWorkers.map((w) => {
+                  const team = teamById.get(w.teamId);
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => setSelectedWorkerId(w.id)}
+                      className="text-left bg-[#0F0D0A] border border-[#4A2C20]/60 hover:border-[#C59A4A]/60 rounded-xl p-4 transition-all group"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#E8D8B8] group-hover:text-[#C59A4A] transition-colors">
+                          {w.name}
+                        </span>
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/50 text-[#C59A4A]">
+                          {w.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#E8D8B8]/55 mt-0.5">{w.role}</p>
+                      <div className="flex items-center justify-between mt-3 pt-2 border-t border-[#4A2C20]/40 text-xs">
+                        {team ? (
+                          <span
+                            className="text-[10px] px-2 py-0.5 rounded-full font-semibold text-[#171310]"
+                            style={{ backgroundColor: team.color || "#C59A4A" }}
+                          >
+                            {team.name}
+                          </span>
+                        ) : (
+                          <span className="text-[#E8D8B8]/35">Sans équipe</span>
+                        )}
+                        <span className="text-[#C59A4A] font-semibold">
+                          {w.performanceScore}% · {w.onTimeRate}% ponct.
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                Plaintes récentes
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveTab("complaints")}
+                className="text-xs text-[#C59A4A] hover:underline"
+              >
+                Tout voir
+              </button>
+            </div>
+            {data.complaints.length === 0 ? (
+              <p className="text-sm text-[#E8D8B8]/40">Aucune plainte enregistrée.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {data.complaints.slice(0, 4).map((c) => {
+                  const assigned = c.workerId ? workerById.get(c.workerId) : undefined;
+                  return (
+                    <div
+                      key={c.id}
+                      className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium text-[#E8D8B8] truncate">{c.title}</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#4A2C20]/60 text-[#C59A4A]">
+                          {c.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#E8D8B8]/50">Client : {c.clientName}</p>
+                      {assigned && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWorkerId(assigned.id)}
+                          className="text-[11px] text-[#C59A4A] hover:underline"
+                        >
+                          Assignée à {assigned.name}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── TAB 2 : ÉQUIPES & STAFF ── */}
+      {activeTab === "teams" && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+              Équipes & Travailleurs
+            </h3>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setTeamModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4A2C20]/60 border border-[#C59A4A]/30 text-xs font-semibold text-[#E8D8B8] hover:bg-[#4A2C20]"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#C59A4A]" /> Ajouter équipe
+              </button>
+              <button
+                type="button"
+                onClick={openCreateWorker}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
+              >
+                <Plus className="w-3.5 h-3.5" /> Ajouter équipier
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {data.teams.map((t) => {
+              const members = filteredWorkers.filter((w) => w.teamId === t.id);
+              const avg = members.length
+                ? Math.round(members.reduce((s, w) => s + w.performanceScore, 0) / members.length)
+                : 0;
+              return (
+                <div
+                  key={t.id}
+                  className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className="text-xs font-bold px-3 py-1 rounded-full text-[#171310]"
+                      style={{ backgroundColor: t.color || "#C59A4A" }}
+                    >
+                      {t.name}
+                    </span>
+                    <span className="text-xs text-[#E8D8B8]/60">
+                      {members.length} membre{members.length > 1 ? "s" : ""} · {avg}% moy.
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {members.map((w) => (
+                      <div
+                        key={w.id}
+                        className="w-full bg-[#0F0D0A] border border-[#4A2C20]/50 hover:border-[#C59A4A]/60 rounded-xl p-3 flex items-center justify-between gap-2 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWorkerId(w.id)}
+                          className="text-left flex-1 min-w-0"
+                        >
+                          <p className="text-sm font-semibold text-[#E8D8B8] truncate">{w.name}</p>
+                          <p className="text-xs text-[#E8D8B8]/50 truncate">{w.role}</p>
+                        </button>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          <span className="text-xs font-bold text-[#C59A4A]">{w.performanceScore}%</span>
+                          <button
+                            type="button"
+                            onClick={() => openEditWorker(w)}
+                            title="Modifier cet équipier"
+                            className="p-1.5 rounded-lg text-[#E8D8B8]/40 hover:text-[#C59A4A] hover:bg-[#4A2C20]/40 transition-colors"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── TAB 3 : PLANNING & SHIFTS MODIFIABLES ── */}
+      {activeTab === "planning" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={dayFilter}
+                onChange={(e) => setDayFilter(e.target.value)}
+                className="bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+              {dayFilter && (
+                <button
+                  type="button"
+                  onClick={() => setDayFilter("")}
+                  className="text-xs text-[#C59A4A] hover:underline"
+                >
+                  Tous les jours
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={openCreateShift}
+              disabled={data.workers.length === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90 disabled:opacity-40"
+            >
+              <Plus className="w-3.5 h-3.5" /> Planifier un shift
+            </button>
+          </div>
+
+          {filteredShifts.length === 0 ? (
+            <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-8 text-center text-sm text-[#E8D8B8]/45">
+              Aucun shift trouvé pour ces critères.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredShifts.map((sh) => {
+                const w = workerById.get(sh.workerId);
+                return (
+                  <div
+                    key={sh.id}
+                    className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => w && setSelectedWorkerId(w.id)}
+                          className="text-base font-semibold text-[#E8D8B8] hover:text-[#C59A4A] transition-colors"
+                        >
+                          {w?.name ?? "Équipier inconnu"}
+                        </button>
+                        <p className="text-xs text-[#C59A4A] mt-0.5">
+                          {sh.day} · {sh.start} – {sh.end} · {sh.station}
+                        </p>
+                      </div>
+                      <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#4A2C20]/60 text-[#E8D8B8]">
+                        {sh.status}
+                      </span>
+                    </div>
+
+                    {sh.note && <p className="text-xs text-[#E8D8B8]/60">{sh.note}</p>}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#4A2C20]/40">
+                      {sh.status !== "en_cours" && sh.status !== "terminé" && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickShiftStatus(sh.id, "en_cours")}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs bg-emerald-950/50 text-emerald-300 border border-emerald-700/40 hover:bg-emerald-900/50"
+                        >
+                          <Play className="w-3 h-3" /> Démarrer
+                        </button>
+                      )}
+                      {sh.status !== "terminé" && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickShiftStatus(sh.id, "terminé")}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs bg-[#4A2C20]/50 text-[#E8D8B8] border border-[#4A2C20] hover:bg-[#4A2C20]"
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> Terminer
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditShift(sh)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs bg-[#C59A4A]/15 text-[#C59A4A] border border-[#C59A4A]/30 hover:bg-[#C59A4A]/25 ml-auto"
+                      >
+                        <Edit3 className="w-3 h-3" /> Modifier
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB 4 : PLAINTES AVEC ASSIGNATION 1 CLIC ── */}
+      {activeTab === "complaints" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["all", "nouvelle", "en_cours", "résolue"] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setComplaintFilter(st)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                    complaintFilter === st
+                      ? "bg-[#C59A4A] text-[#171310] font-bold"
+                      : "bg-[#1a1614] border border-[#4A2C20]/60 text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+                  }`}
+                >
+                  {st === "all" ? "Toutes" : st}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setComplaintModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
+            >
+              <Plus className="w-3.5 h-3.5" /> Nouvelle plainte
+            </button>
+          </div>
+
+          {filteredComplaints.length === 0 ? (
+            <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-8 text-center text-sm text-[#E8D8B8]/45">
+              Aucune plainte dans cette catégorie.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredComplaints.map((c) => {
+                const assigned = c.workerId ? workerById.get(c.workerId) : undefined;
+                return (
+                  <div
+                    key={c.id}
+                    className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-base font-semibold text-[#E8D8B8]">{c.title}</h4>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-700/40">
+                            {c.severity}
+                          </span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/60 text-[#C59A4A]">
+                            {c.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#E8D8B8]/60 mt-1">
+                          Client : <strong className="text-[#E8D8B8]">{c.clientName}</strong> — {c.description}
+                        </p>
+                      </div>
+
+                      {c.status !== "résolue" && (
+                        <button
+                          type="button"
+                          onClick={() => handleResolveComplaint(c.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/35"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Marquer résolue
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Barre d'assignation rapide en 1 clic */}
+                    <div className="pt-2 border-t border-[#4A2C20]/40 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-[#E8D8B8]/50 mr-1">
+                        Assigner en 1 clic :
+                      </span>
+                      {data.workers.map((w) => {
+                        const isAssigned = c.workerId === w.id;
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() =>
+                              isAssigned
+                                ? setSelectedWorkerId(w.id)
+                                : handleAssignComplaint(c.id, w.id)
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                              isAssigned
+                                ? "bg-[#C59A4A] text-[#171310] font-bold"
+                                : "bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/75 hover:border-[#C59A4A]"
+                            }`}
+                          >
+                            {isAssigned ? `✓ ${w.name}` : `+ ${w.name}`}
+                          </button>
+                        );
+                      })}
+                      {assigned && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWorkerId(assigned.id)}
+                          className="ml-auto text-xs text-[#C59A4A] hover:underline"
+                        >
+                          Voir fiche {assigned.name} →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB 5 : AVIS CLIENTS ── */}
+      {activeTab === "reviews" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filteredReviews.length === 0 ? (
+            <div className="md:col-span-2 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-8 text-center text-sm text-[#E8D8B8]/45">
+              Aucun avis client. Cliquez sur un équipier pour lui ajouter un avis.
+            </div>
+          ) : (
+            filteredReviews.map((rev) => {
+              const w = workerById.get(rev.workerId);
+              const t = teamById.get(rev.teamId);
+              return (
+                <div
+                  key={rev.id}
+                  className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[#E8D8B8]">{rev.author}</span>
+                    <span className="text-xs text-[#C59A4A]">
+                      {"★".repeat(rev.rating)}
+                      {"☆".repeat(Math.max(0, 5 - rev.rating))}
+                    </span>
+                  </div>
+                  <p className="text-sm text-[#E8D8B8]/75">{rev.comment}</p>
+                  <div className="flex items-center gap-2 text-xs pt-1">
+                    {w && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWorkerId(w.id)}
+                        className="text-[#C59A4A] hover:underline"
+                      >
+                        {w.name}
+                      </button>
+                    )}
+                    {t && <span className="text-[#E8D8B8]/40">· {t.name}</span>}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* ── TAB 6 : CHAT PUBLIC ── */}
+      {activeTab === "chat" && (
+        <PublicWorkerChat
+          initialMessages={data.chatMessages}
+          initialWorkers={data.workers}
+          initialTeams={data.teams}
+          showPublicLink
+          onMessagesChange={(msgs) => setData((prev) => ({ ...prev, chatMessages: msgs }))}
+        />
+      )}
+
+      {/* ── MODAL FICHE COMBO 360° TRAVAILLEUR ── */}
+      <WorkerDetailModal
+        worker={selectedWorker}
+        team={selectedWorker ? teamById.get(selectedWorker.teamId) : undefined}
+        teamWorkers={
+          selectedWorker ? data.workers.filter((w) => w.teamId === selectedWorker.teamId) : []
+        }
+        shifts={data.shifts}
+        reviews={data.reviews}
+        complaints={data.complaints}
+        onClose={() => setSelectedWorkerId(null)}
+        onEditWorker={(w) => {
+          setSelectedWorkerId(null);
+          openEditWorker(w);
+        }}
+        onResolveComplaint={handleResolveComplaint}
+        onAddReview={(rev) => {
+          const newRev = {
+            ...rev,
+            id: `rev-${crypto.randomUUID().slice(0, 6)}`,
+            createdAt: new Date().toISOString(),
+          };
+          void persistData({ ...data, reviews: [newRev, ...data.reviews] }, "Avis client ajouté.");
+        }}
+      />
+
+      {/* ── MODAL AJOUT ÉQUIPE ── */}
+      {teamModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddTeam}
+            className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                Nouvelle équipe
+              </h3>
+              <button type="button" onClick={() => setTeamModalOpen(false)} className="text-[#E8D8B8]/50">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              placeholder="Nom de l'équipe (ex: Cuisine, Bar)"
+              value={teamForm.name}
+              onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <div className="flex items-center gap-3">
+              <label className="text-xs text-[#E8D8B8]/60">Couleur badge :</label>
+              <input
+                type="color"
+                value={teamForm.color}
+                onChange={(e) => setTeamForm({ ...teamForm, color: e.target.value })}
+                className="w-10 h-8 rounded cursor-pointer bg-transparent"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] font-bold text-sm"
+            >
+              Créer l&apos;équipe
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ── MODAL AJOUT / ÉDITION ÉQUIPIER ── */}
+      {workerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveWorker}
+            className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-6 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                {editingWorker ? `Modifier ${editingWorker.name}` : "Nouvel équipier"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkerModalOpen(false);
+                  setEditingWorker(null);
+                }}
+                className="text-[#E8D8B8]/50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              placeholder="Nom complet"
+              value={workerForm.name}
+              onChange={(e) => setWorkerForm({ ...workerForm, name: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <input
+              type="text"
+              required
+              placeholder="Poste / Rôle"
+              value={workerForm.role}
+              onChange={(e) => setWorkerForm({ ...workerForm, role: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={workerForm.teamId}
+                onChange={(e) => setWorkerForm({ ...workerForm, teamId: e.target.value })}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              >
+                <option value="">Sélectionner une équipe…</option>
+                {data.teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={workerForm.status}
+                onChange={(e) =>
+                  setWorkerForm({ ...workerForm, status: e.target.value as WorkerStatus })
+                }
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              >
+                <option value="actif">Statut : actif</option>
+                <option value="repos">Statut : repos</option>
+                <option value="absent">Statut : absent</option>
+              </select>
+            </div>
+            <input
+              type="text"
+              placeholder="Téléphone (+237...)"
+              value={workerForm.phone}
+              onChange={(e) => setWorkerForm({ ...workerForm, phone: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[10px] text-[#E8D8B8]/50 mb-1">Score %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={workerForm.performanceScore}
+                  onChange={(e) =>
+                    setWorkerForm({ ...workerForm, performanceScore: Number(e.target.value) })
+                  }
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-sm text-[#E8D8B8]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#E8D8B8]/50 mb-1">Ponctualité %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={workerForm.onTimeRate}
+                  onChange={(e) =>
+                    setWorkerForm({ ...workerForm, onTimeRate: Number(e.target.value) })
+                  }
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-sm text-[#E8D8B8]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#E8D8B8]/50 mb-1">Tâches</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={workerForm.completedTasks}
+                  onChange={(e) =>
+                    setWorkerForm({ ...workerForm, completedTasks: Number(e.target.value) })
+                  }
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-sm text-[#E8D8B8]"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] font-bold text-sm"
+            >
+              {editingWorker ? "Enregistrer les modifications" : "Ajouter l'équipier"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ── MODAL AJOUT / ÉDITION SHIFT ── */}
+      {shiftModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveShift}
+            className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                {editingShift ? "Modifier le shift" : "Planifier un shift"}
+              </h3>
+              <button type="button" onClick={() => setShiftModalOpen(false)} className="text-[#E8D8B8]/50">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <select
+              required
+              value={shiftForm.workerId}
+              onChange={(e) => setShiftForm({ ...shiftForm, workerId: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            >
+              {data.workers.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.role})
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              required
+              value={shiftForm.day}
+              onChange={(e) => setShiftForm({ ...shiftForm, day: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="time"
+                required
+                value={shiftForm.start}
+                onChange={(e) => setShiftForm({ ...shiftForm, start: e.target.value })}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              />
+              <input
+                type="time"
+                required
+                value={shiftForm.end}
+                onChange={(e) => setShiftForm({ ...shiftForm, end: e.target.value })}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              />
+            </div>
+            <input
+              type="text"
+              required
+              placeholder="Poste / Station"
+              value={shiftForm.station}
+              onChange={(e) => setShiftForm({ ...shiftForm, station: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <select
+              value={shiftForm.status}
+              onChange={(e) => setShiftForm({ ...shiftForm, status: e.target.value as ShiftStatus })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            >
+              <option value="planifié">planifié</option>
+              <option value="en_cours">en_cours</option>
+              <option value="modifié">modifié</option>
+              <option value="terminé">terminé</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Note optionnelle"
+              value={shiftForm.note}
+              onChange={(e) => setShiftForm({ ...shiftForm, note: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] font-bold text-sm"
+            >
+              {editingShift ? "Enregistrer les modifications" : "Créer le shift"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ── MODAL NOUVELLE PLAINTE ── */}
+      {complaintModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddComplaint}
+            className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/40 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                Nouvelle plainte
+              </h3>
+              <button type="button" onClick={() => setComplaintModalOpen(false)} className="text-[#E8D8B8]/50">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              placeholder="Titre de la plainte"
+              value={complaintForm.title}
+              onChange={(e) => setComplaintForm({ ...complaintForm, title: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <input
+              type="text"
+              placeholder="Nom du client"
+              value={complaintForm.clientName}
+              onChange={(e) => setComplaintForm({ ...complaintForm, clientName: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <textarea
+              rows={3}
+              placeholder="Description..."
+              value={complaintForm.description}
+              onChange={(e) => setComplaintForm({ ...complaintForm, description: e.target.value })}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={complaintForm.severity}
+                onChange={(e) =>
+                  setComplaintForm({ ...complaintForm, severity: e.target.value as ComplaintSeverity })
+                }
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              >
+                <option value="faible">Sévérité : faible</option>
+                <option value="moyenne">Sévérité : moyenne</option>
+                <option value="urgente">Sévérité : urgente</option>
+              </select>
+              <select
+                value={complaintForm.workerId}
+                onChange={(e) => setComplaintForm({ ...complaintForm, workerId: e.target.value })}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-sm text-[#E8D8B8]"
+              >
+                <option value="">Non assignée</option>
+                {data.workers.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] font-bold text-sm"
+            >
+              Enregistrer la plainte
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ── TOAST AVEC BOUTON ANNULER / UNDO ── */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-[#130f0d] border border-[#C59A4A]/60 text-[#E8D8B8] rounded-2xl px-4 py-3 shadow-2xl flex items-center gap-3 max-w-sm">
+          <span className="text-sm flex-1">{toast.message}</span>
+          {toast.previousData && (
+            <button
+              type="button"
+              onClick={handleUndo}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Annuler
+            </button>
+          )}
+          <button type="button" onClick={() => setToast(null)} className="text-[#E8D8B8]/40 hover:text-[#E8D8B8]">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

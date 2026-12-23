@@ -2,16 +2,18 @@
 
 import { useState, FormEvent, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Lock, Mail, Eye, EyeOff, ShieldCheck } from "lucide-react";
+import { Lock, Mail, ShieldCheck, Send } from "lucide-react";
 import Image from "next/image";
+import PasswordInput from "@/components/ui/PasswordInput";
 
 export default function AdminLoginPage() {
   const router = useRouter();
 
-  // Step 1 — email + password
+  // Step 1 — email + password + choix 2FA
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [showPw, setShowPw] = useState(false);
+  const [otpChannel, setOtpChannel] = useState<"email" | "telegram">("email");
+  const [telegramChatId, setTelegramChatId] = useState("");
 
   // Step 2 — OTP
   const [step, setStep] = useState<"credentials" | "otp">("credentials");
@@ -31,7 +33,12 @@ export default function AdminLoginPage() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          otpChannel,
+          telegramChatId: otpChannel === "telegram" ? telegramChatId : undefined,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -144,24 +151,51 @@ export default function AdminLoginPage() {
                 />
               </div>
 
-              <div className="relative">
-                <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[#C59A4A]/60" />
-                <input
-                  type={showPw ? "text" : "password"}
-                  required
-                  placeholder="Mot de passe"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className={`${inputCls} pr-11`}
-                />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => setShowPw(!showPw)}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-[#E8D8B8]/30 hover:text-[#C59A4A] transition-colors"
-                >
-                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+              <PasswordInput
+                required
+                placeholder="Mot de passe"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                leftIcon={<Lock className="w-4 h-4 text-[#C59A4A]/60" />}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-3.5 text-[#E8D8B8] text-sm placeholder:text-[#E8D8B8]/25 focus:border-[#C59A4A] focus:ring-1 focus:ring-[#C59A4A]/30 outline-none transition-all"
+              />
+
+              {/* Choix du canal 2FA (Email ou Telegram) */}
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] text-[#E8D8B8]/50">Recevoir le code 2FA par :</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOtpChannel("email")}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
+                      otpChannel === "email"
+                        ? "bg-[#C59A4A] text-[#171310] border-[#C59A4A]"
+                        : "bg-[#0F0D0A] text-[#E8D8B8]/60 border-[#4A2C20]/70 hover:text-[#E8D8B8]"
+                    }`}
+                  >
+                    <Mail className="w-3.5 h-3.5" /> Email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOtpChannel("telegram")}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
+                      otpChannel === "telegram"
+                        ? "bg-[#C59A4A] text-[#171310] border-[#C59A4A]"
+                        : "bg-[#0F0D0A] text-[#E8D8B8]/60 border-[#4A2C20]/70 hover:text-[#E8D8B8]"
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" /> Telegram
+                  </button>
+                </div>
+                {otpChannel === "telegram" && (
+                  <input
+                    type="text"
+                    placeholder="Chat ID Telegram personnel (optionnel)"
+                    value={telegramChatId}
+                    onChange={(e) => setTelegramChatId(e.target.value)}
+                    className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] placeholder:text-[#E8D8B8]/25 focus:border-[#C59A4A] outline-none"
+                  />
+                )}
               </div>
 
               <button

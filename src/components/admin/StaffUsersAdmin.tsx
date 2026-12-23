@@ -2,6 +2,7 @@
 
 import { useEffect, useState, FormEvent } from "react";
 import { UserPlus, Shield, User, Loader2 } from "lucide-react";
+import PasswordInput from "@/components/ui/PasswordInput";
 
 interface StaffUser {
   id: string;
@@ -91,7 +92,7 @@ export default function StaffUsersAdmin() {
               onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputClass} />
             <input type="email" placeholder="Adresse email" required value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
-            <input type="password" placeholder="Mot de passe (8+ caractères)" required minLength={8}
+            <PasswordInput placeholder="Mot de passe (8+ caractères)" required minLength={8}
               value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className={inputClass} />
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as "ADMIN" | "STAFF" })} className={inputClass}>
               <option value="STAFF">Staff</option>

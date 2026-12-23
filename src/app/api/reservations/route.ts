@@ -5,7 +5,7 @@ import { getSession } from "@/lib/session";
 import { reservationInputSchema, reservationStatusValues } from "@/lib/validation";
 import { toPrismaSpaceChoice, fromPrismaSpaceChoice, spaceLabels, statusLabels } from "@/lib/reservation-mapping";
 import { sendEmail } from "@/lib/email";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import { isSlotAvailable } from "@/lib/availability";
 import { buildNewReservationStaffEmail, buildReservationConfirmationClientEmail } from "@/lib/email-templates";
 import { buildRestaurantWhatsAppLink, buildWhatsAppLink } from "@/lib/whatsapp";
@@ -23,8 +23,9 @@ export async function POST(request: NextRequest) {
 
   const parsed = reservationInputSchema.safeParse(body);
   if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message ?? "Données invalides";
     return NextResponse.json(
-      { error: "Données invalides", issues: parsed.error.flatten() },
+      { error: firstIssue, issues: parsed.error.flatten() },
       { status: 400 }
     );
   }
@@ -42,6 +43,19 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { error: "Ce créneau n'est plus disponible pour le nombre de convives demandé." },
       { status: 409 }
+    );
+  }
+
+  const since = new Date(Date.now() - 10 * 60 * 1000);
+  const recent = await prisma.reservation.findMany({
+    where: { createdAt: { gte: since } },
+    select: { phone: true },
+  });
+  const phoneDigits = data.phone.replace(/\D/g, "");
+  if (recent.some((row) => row.phone.replace(/\D/g, "") === phoneDigits)) {
+    return NextResponse.json(
+      { error: "Une demande vient déjà d'être envoyée avec ce numéro. Réessayez dans quelques minutes." },
+      { status: 429 },
     );
   }
 
@@ -105,20 +119,24 @@ export async function POST(request: NextRequest) {
     }).catch((err) => console.error("[reservations] email client échoué", err));
   }
 
+  const safeName = escapeTelegramHtml(data.name);
+  const safePhone = escapeTelegramHtml(data.phone);
+  const safeEmail = data.email ? escapeTelegramHtml(data.email) : null;
+  const safeMessage = data.message ? escapeTelegramHtml(data.message) : null;
   const telegramMsg = [
     `🍽️ <b>Nouvelle Réservation — La Cachette</b>`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `👤 <b>Client :</b> ${data.name}`,
-    `📞 <b>Tél :</b> ${data.phone}`,
+    `👤 <b>Client :</b> ${safeName}`,
+    `📞 <b>Tél :</b> ${safePhone}`,
     `📲 <b>WhatsApp :</b> <a href="https://wa.me/${data.phone.replace(/[^\d]/g, '')}">+${data.phone.replace(/[^\d]/g, '')}</a>`,
-    data.email ? `📧 <b>Email :</b> ${data.email}` : null,
+    safeEmail ? `📧 <b>Email :</b> ${safeEmail}` : null,
     `━━━━━━━━━━━━━━━━━━━━`,
     `📅 <b>Date :</b> ${data.date}`,
     `⏰ <b>Heure :</b> ${data.time}`,
     `👥 <b>Convives :</b> ${data.guests}`,
     `📍 <b>Espace :</b> ${spaceLabels[data.space] ?? data.space}`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    data.message ? `💬 <b>Message :</b> <i>${data.message}</i>` : null,
+    safeMessage ? `💬 <b>Message :</b> <i>${safeMessage}</i>` : null,
     data.message ? `━━━━━━━━━━━━━━━━━━━━` : null,
     `📲 <a href="${whatsappLink}">Contacter sur WhatsApp</a>`,
     `🔧 <a href="${process.env.ADMIN_URL ?? "https://resto.chreolempire.com/admin"}">Gérer dans l'Admin</a>`,

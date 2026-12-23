@@ -1,0 +1,1084 @@
+"use client";
+
+import { useEffect, useMemo, useState, FormEvent } from "react";
+import Link from "next/link";
+import {
+  Gift,
+  LogOut,
+  QrCode,
+  ShoppingBag,
+  Sparkles,
+  CheckCircle2,
+  Award,
+  UserPlus,
+  LogIn,
+  Plus,
+  Trash2,
+  UtensilsCrossed,
+  MessageCircle,
+  Users,
+  Star,
+  History,
+  X,
+  Info,
+  Tag,
+} from "lucide-react";
+import PasswordInput from "@/components/ui/PasswordInput";
+import type {
+  CustomerReward,
+  DeliveryMode,
+  LoyaltyOrder,
+  LoyaltyTier,
+  PaymentMethod,
+} from "@/lib/crm-types";
+import type { MenuItem } from "@/types/restaurant";
+
+interface PublicCustomer {
+  id: string;
+  uuid?: string;
+  memberNumber?: number;
+  name: string;
+  email: string;
+  phone: string;
+  qrCodeToken: string;
+  points: number;
+  totalPointsEarned?: number;
+  totalSpentFcfa: number;
+  createdAt: string;
+  rewardsClaimed: CustomerReward[];
+}
+
+interface CartItem {
+  id: string;
+  name: string;
+  price: number;
+  quantity: number;
+}
+
+const COUNTRY_CODES = ["+237", "+33", "+1", "+241", "+225", "+236", "Autre"];
+
+function splitPhone(full: string): { dial: string; num: string } {
+  const clean = (full || "").trim();
+  const known = ["+237", "+241", "+225", "+236", "+33", "+1"];
+  for (const code of known) {
+    if (clean.startsWith(code)) {
+      return { dial: code, num: clean.slice(code.length).replace(/\D/g, "") };
+    }
+  }
+  return { dial: "+237", num: clean.replace(/\D/g, "").slice(-9) };
+}
+
+export default function CustomerLoyaltyPortal({
+  menuItems = [],
+}: {
+  menuItems?: MenuItem[];
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [customer, setCustomer] = useState<PublicCustomer | null>(null);
+  const [orders, setOrders] = useState<LoyaltyOrder[]>([]);
+  const [tiers, setTiers] = useState<LoyaltyTier[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Auth form
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [regDial, setRegDial] = useState("+237");
+  const [regCustomDial, setRegCustomDial] = useState("+");
+  const [regPhone, setRegPhone] = useState("");
+  const [password, setPassword] = useState("");
+
+  // Cart & Order form
+  const [selectedMenuId, setSelectedMenuId] = useState<string>(menuItems[0]?.id ?? "");
+  const [selectedQty, setSelectedQty] = useState<number>(1);
+  const [cart, setCart] = useState<CartItem[]>([]);
+
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [orderDial, setOrderDial] = useState("+237");
+  const [orderCustomDial, setOrderCustomDial] = useState("+");
+  const [orderPhone, setOrderPhone] = useState("");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("Sur place");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryLandmark, setDeliveryLandmark] = useState("");
+  const [deliveryRecipientPhone, setDeliveryRecipientPhone] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Orange Money");
+  const [paymentGuideOpen, setPaymentGuideOpen] = useState(false);
+  const [paymentProofUrl, setPaymentProofUrl] = useState("");
+  const [iwopayOrderNumber, setIwopayOrderNumber] = useState("");
+  const [extraNotes, setExtraNotes] = useState("");
+  const [rewardCodeUsed, setRewardCodeUsed] = useState("");
+  const [promoCode, setPromoCode] = useState("");
+  const [completedOrder, setCompletedOrder] = useState<LoyaltyOrder | null>(null);
+
+  const prefillFromCustomer = (c: PublicCustomer) => {
+    const parts = c.name.trim().split(" ");
+    setFirstName(parts[0] ?? "");
+    setLastName(parts.slice(1).join(" "));
+    const { dial, num } = splitPhone(c.phone);
+    setOrderDial(dial);
+    setOrderPhone(num);
+  };
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/loyalty", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((json: { customer?: PublicCustomer | null; orders?: LoyaltyOrder[]; tiers?: LoyaltyTier[] }) => {
+        if (!active) return;
+        const c = json.customer ?? null;
+        setCustomer(c);
+        if (c) prefillFromCustomer(c);
+        setOrders(Array.isArray(json.orders) ? json.orders : []);
+        setTiers(Array.isArray(json.tiers) ? json.tiers : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAuth = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const activeDial = regDial === "Autre" ? regCustomDial.trim() || "+237" : regDial;
+    const fullRegPhone = `${activeDial}${regPhone.replace(/\D/g, "")}`;
+    if (mode === "register" && activeDial === "+237" && regPhone.replace(/\D/g, "").length !== 9) {
+      setError("Pour +237, veuillez saisir exactement 9 chiffres.");
+      return;
+    }
+
+    const payload =
+      mode === "register"
+        ? { action: "register", name, email, phone: fullRegPhone, password }
+        : { action: "login", email, password };
+
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json()) as {
+      customer?: PublicCustomer;
+      orders?: LoyaltyOrder[];
+      tiers?: LoyaltyTier[];
+      error?: string;
+    };
+    if (!res.ok) {
+      setError(json.error ?? "Erreur d'authentification");
+      return;
+    }
+    const c = json.customer ?? null;
+    setCustomer(c);
+    if (c) prefillFromCustomer(c);
+    setOrders(json.orders ?? []);
+    if (json.tiers) setTiers(json.tiers);
+    setPassword("");
+    if (mode === "register") {
+      setNotice("Compte créé ! Un email de confirmation vous a été envoyé.");
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "logout" }),
+    });
+    setCustomer(null);
+    setOrders([]);
+  };
+
+  const handleClaimReward = async (tierId: string, optionLabel: string) => {
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "claim_reward", tierId, optionLabel }),
+    });
+    const json = (await res.json()) as {
+      customer?: PublicCustomer;
+      reward?: CustomerReward;
+      error?: string;
+    };
+    if (!res.ok) {
+      setError(json.error ?? "Impossible de réclamer ce cadeau.");
+      return;
+    }
+    if (json.customer) setCustomer(json.customer);
+    if (json.reward) {
+      setNotice(`Cadeau débloqué : ${json.reward.label} (Code : ${json.reward.code}) !`);
+    }
+  };
+
+  const handleAddToCart = () => {
+    const item = menuItems.find((m) => m.id === selectedMenuId) ?? menuItems[0];
+    if (!item) return;
+    setCart((prev) => {
+      const existing = prev.find((c) => c.id === item.id);
+      if (existing) {
+        return prev.map((c) =>
+          c.id === item.id ? { ...c, quantity: c.quantity + selectedQty } : c,
+        );
+      }
+      return [...prev, { id: item.id, name: item.name, price: item.price, quantity: selectedQty }];
+    });
+    setSelectedQty(1);
+  };
+
+  const handleRemoveFromCart = (id: string) => {
+    setCart((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const cartTotal = useMemo(
+    () => cart.reduce((sum, item) => sum + item.price * item.quantity, 0),
+    [cart],
+  );
+  const estimatedPoints = cartTotal > 0 ? Math.max(10, Math.floor(cartTotal / 1000)) : 0;
+
+  const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_000_000) {
+      setError("La capture ne doit pas dépasser 1 Mo.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") setPaymentProofUrl(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePaymentMethodChange = (next: PaymentMethod) => {
+    setPaymentMethod(next);
+    if (next === "Orange Money" || next === "MTN Mobile Money") {
+      setPaymentGuideOpen(true);
+    } else {
+      setPaymentGuideOpen(false);
+    }
+  };
+
+  const handleOrder = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (cart.length === 0) {
+      setError("Ajoutez au moins un plat du menu au panier avant de commander.");
+      return;
+    }
+
+    const activeDial = orderDial === "Autre" ? orderCustomDial.trim() || "+237" : orderDial;
+    const digits = orderPhone.replace(/\D/g, "");
+    if (activeDial === "+237" && digits.length !== 9) {
+      setError("Pour l'indicatif +237, veuillez saisir 9 chiffres.");
+      return;
+    }
+    const fullPhone = `${activeDial}${digits}`;
+
+    const isManualPayment =
+      paymentMethod === "Orange Money" || paymentMethod === "MTN Mobile Money";
+    if (isManualPayment && !paymentProofUrl) {
+      setPaymentGuideOpen(true);
+      setError("La capture de paiement est obligatoire pour valider et soumettre votre commande.");
+      return;
+    }
+    if (paymentMethod === "IWOPAY" && !iwopayOrderNumber.trim()) {
+      setError("Veuillez indiquer le numéro de commande enregistré sur IWOPAY.");
+      return;
+    }
+
+    const itemsSummary = cart.map((c) => `${c.quantity}x ${c.name}`).join(", ");
+    const res = await fetch("/api/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create_order",
+        amountFcfa: cartTotal,
+        itemsSummary,
+        items: cart,
+        rewardCodeUsed,
+        promoCode: promoCode.trim(),
+        customerFirstName: firstName,
+        customerLastName: lastName,
+        customerPhone: fullPhone,
+        deliveryMode,
+        deliveryAddress,
+        deliveryLandmark,
+        deliveryRecipientPhone,
+        paymentMethod,
+        paymentProofUrl,
+        iwopayOrderNumber: iwopayOrderNumber.trim(),
+        extraNotes: extraNotes.trim(),
+      }),
+    });
+    const json = (await res.json()) as {
+      orders?: LoyaltyOrder[];
+      order?: LoyaltyOrder;
+      error?: string;
+    };
+    if (!res.ok) {
+      setError(json.error ?? "Erreur commande.");
+      return;
+    }
+    if (json.orders) setOrders(json.orders);
+    if (json.order) setCompletedOrder(json.order);
+    setCart([]);
+    setRewardCodeUsed("");
+    setPromoCode("");
+    setPaymentProofUrl("");
+    setIwopayOrderNumber("");
+    setExtraNotes("");
+  };
+
+  const unlockedTiers = useMemo(() => {
+    if (!customer) return [];
+    return tiers.filter((t) => customer.points >= t.pointsRequired);
+  }, [customer, tiers]);
+
+  const availableRewards = useMemo(
+    () => customer?.rewardsClaimed.filter((r) => r.status === "disponible") ?? [],
+    [customer],
+  );
+
+  if (loading) {
+    return <div className="py-16 text-center text-sm text-[#E8D8B8]/50">Chargement de votre espace…</div>;
+  }
+
+  if (!customer) {
+    return (
+      <div className="max-w-md mx-auto bg-[#1a1614] border border-[#4A2C20]/60 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl">
+        <div className="grid grid-cols-2 gap-2 bg-[#0F0D0A] p-1 rounded-xl border border-[#4A2C20]/50">
+          <button
+            type="button"
+            onClick={() => { setMode("login"); setError(null); }}
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+              mode === "login" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/60"
+            }`}
+          >
+            <LogIn className="w-3.5 h-3.5" /> Connexion
+          </button>
+          <button
+            type="button"
+            onClick={() => { setMode("register"); setError(null); }}
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+              mode === "register" ? "bg-[#C59A4A] text-[#171310]" : "text-[#E8D8B8]/60"
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" /> Créer un compte
+          </button>
+        </div>
+
+        {error && (
+          <div className="text-xs text-red-400 bg-red-950/40 border border-red-800/50 rounded-xl px-3.5 py-2.5">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleAuth} className="space-y-3">
+          {mode === "register" && (
+            <>
+              <input
+                type="text"
+                required
+                placeholder="Nom & Prénom *"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={regDial}
+                  onChange={(e) => setRegDial(e.target.value)}
+                  className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#C59A4A] font-semibold outline-none"
+                >
+                  {COUNTRY_CODES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                {regDial === "Autre" && (
+                  <input
+                    type="text"
+                    placeholder="+..."
+                    value={regCustomDial}
+                    onChange={(e) => setRegCustomDial(e.target.value)}
+                    className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-3 text-sm text-[#E8D8B8] outline-none"
+                  />
+                )}
+                <input
+                  type="tel"
+                  required
+                  maxLength={regDial === "+237" ? 9 : 15}
+                  placeholder={regDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro WhatsApp *"}
+                  value={regPhone}
+                  onChange={(e) => setRegPhone(e.target.value.replace(/\D/g, ""))}
+                  className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+            </>
+          )}
+          <input
+            type="email"
+            required
+            placeholder="Adresse email *"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <PasswordInput
+            required
+            minLength={6}
+            placeholder="Mot de passe (6+ caractères) *"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl py-3 text-sm text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+          />
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm hover:opacity-90"
+          >
+            {mode === "register" ? "Créer ma carte de fidélité QR" : "Accéder à ma carte"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const qrPayload = JSON.stringify({
+    token: customer.qrCodeToken,
+    uuid: customer.uuid ?? customer.id,
+    memberNumber: customer.memberNumber,
+    name: customer.name,
+    phone: customer.phone,
+    email: customer.email,
+    points: customer.points,
+  });
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&bgcolor=171310&color=C59A4A&data=${encodeURIComponent(qrPayload)}`;
+
+  return (
+    <div className="space-y-6">
+      {notice && (
+        <div className="bg-emerald-950/50 border border-emerald-700/50 text-emerald-300 rounded-2xl px-4 py-3 text-sm flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 flex-shrink-0" /> {notice}
+        </div>
+      )}
+      {error && (
+        <div className="bg-red-950/50 border border-red-800/50 text-red-300 rounded-2xl px-4 py-3 text-sm">
+          {error}
+        </div>
+      )}
+
+      {/* Écran de confirmation & redirection post-commande */}
+      {completedOrder && (
+        <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-emerald-500/45 rounded-3xl p-6 sm:p-8 space-y-5 shadow-2xl">
+          <div className="flex items-center gap-3 text-emerald-400">
+            <CheckCircle2 className="w-7 h-7 flex-shrink-0" />
+            <div>
+              <h3 className="font-[family-name:var(--font-playfair)] text-2xl text-[#E8D8B8]">
+                Commande transmise avec succès !
+              </h3>
+              <p className="text-xs text-[#E8D8B8]/65">
+                Montant : {completedOrder.amountFcfa.toLocaleString("fr-FR")} FCFA · +{completedOrder.pointsEarned} pts crédités dès validation paiement. Une copie email vous a été envoyée.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            <Link
+              href="/carte"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <UtensilsCrossed className="w-3.5 h-3.5 text-[#C59A4A]" /> Menu
+            </Link>
+            <button
+              type="button"
+              onClick={() => setCompletedOrder(null)}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <History className="w-3.5 h-3.5 text-[#C59A4A]" /> Historique
+            </button>
+            <Link
+              href="/avis-chat"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+            >
+              <Star className="w-3.5 h-3.5" /> Laisser un avis
+            </Link>
+            <Link
+              href="/avis-chat"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-[#C59A4A]" /> Chat public
+            </Link>
+            <Link
+              href="/equipe"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <Users className="w-3.5 h-3.5 text-[#C59A4A]" /> Contacter Staff
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Carte de fidélité avec QR Code */}
+      <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-[#C59A4A]/45 rounded-3xl p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-2xl">
+        <div className="space-y-3 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] uppercase tracking-[0.25em] text-[#C59A4A] font-semibold">
+              Carte Fidélité VIP {customer.memberNumber ? `#${String(customer.memberNumber).padStart(4, "0")}` : ""} · La Cachette
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1 text-xs text-[#E8D8B8]/50 hover:text-red-400"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Déconnexion
+            </button>
+          </div>
+          <h2 className="font-[family-name:var(--font-playfair)] text-3xl text-[#E8D8B8]">
+            {customer.name}
+          </h2>
+          <p className="text-xs text-[#E8D8B8]/60">
+            {customer.email} · {customer.phone} · Token : <span className="text-[#C59A4A]">{customer.qrCodeToken}</span>
+          </p>
+
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-2xl px-4 py-3">
+              <p className="text-[11px] text-[#E8D8B8]/50">Points disponibles</p>
+              <p className="text-2xl font-bold text-[#C59A4A]">{customer.points} pts</p>
+            </div>
+            <div className="bg-[#0F0D0A] border border-emerald-700/40 rounded-2xl px-4 py-3">
+              <p className="text-[11px] text-[#E8D8B8]/50">Total collecté</p>
+              <p className="text-2xl font-bold text-emerald-400">
+                {customer.totalPointsEarned ?? customer.points} pts
+              </p>
+            </div>
+            <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl px-4 py-3">
+              <p className="text-[11px] text-[#E8D8B8]/50">Total dépensé</p>
+              <p className="text-xl font-bold text-[#E8D8B8]">
+                {customer.totalSpentFcfa.toLocaleString("fr-FR")} FCFA
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-[#171310] border border-[#C59A4A]/40 rounded-2xl p-3 text-center space-y-1.5 flex-shrink-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={qrUrl} alt="QR Code Fidélité" width={160} height={160} className="rounded-xl" />
+          <p className="text-[10px] text-[#C59A4A] flex items-center justify-center gap-1">
+            <QrCode className="w-3 h-3" /> À présenter en caisse
+          </p>
+        </div>
+      </div>
+
+      {/* Paliers débloqués */}
+      {unlockedTiers.length > 0 && (
+        <div className="bg-[#C59A4A]/10 border border-[#C59A4A]/45 rounded-3xl p-6 space-y-4">
+          <div className="flex items-center gap-2 text-[#C59A4A]">
+            <Sparkles className="w-5 h-5" />
+            <h3 className="font-[family-name:var(--font-playfair)] text-xl">
+              Félicitations ! Choisissez votre récompense débloquée
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {unlockedTiers.map((tier) => (
+              <div
+                key={tier.id}
+                className="bg-[#130f0d] border border-[#C59A4A]/30 rounded-2xl p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#E8D8B8]">{tier.title}</span>
+                  <span className="text-xs font-bold text-[#C59A4A]">-{tier.pointsRequired} pts</span>
+                </div>
+                <p className="text-xs text-[#E8D8B8]/60">{tier.description}</p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {tier.options.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => void handleClaimReward(tier.id, opt)}
+                      className="px-3 py-1.5 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
+                    >
+                      Choisir : {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Paliers + Passer commande */}
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+        <div className="lg:col-span-2 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-3">
+          <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8] flex items-center gap-2">
+            <Award className="w-5 h-5 text-[#C59A4A]" /> Paliers de fidélité
+          </h3>
+          <div className="space-y-2.5">
+            {tiers.map((tier) => {
+              const pct = Math.min(100, Math.round((customer.points / tier.pointsRequired) * 100));
+              return (
+                <div key={tier.id} className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#E8D8B8]">{tier.title}</span>
+                    <span className="text-[#C59A4A] font-bold">{tier.pointsRequired} pts</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[#1a1614] overflow-hidden">
+                    <div className="h-full bg-[#C59A4A] rounded-full" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p className="text-[11px] text-[#E8D8B8]/50">{tier.options.join(" · ")}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          {customer.rewardsClaimed.length > 0 && (
+            <div className="pt-3 border-t border-[#4A2C20]/50 space-y-2">
+              <p className="text-xs font-semibold text-[#C59A4A] flex items-center gap-1.5">
+                <Gift className="w-3.5 h-3.5" /> Mes cadeaux réclamés
+              </p>
+              {customer.rewardsClaimed.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between text-xs bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-3 py-2"
+                >
+                  <span>
+                    <strong className="text-[#C59A4A]">{r.code}</strong> · {r.label}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      r.status === "disponible"
+                        ? "bg-emerald-950/60 text-emerald-300"
+                        : "bg-[#4A2C20]/60 text-[#E8D8B8]/50"
+                    }`}
+                  >
+                    {r.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Formulaire complet de commande + Panier */}
+        <div className="lg:col-span-3 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4">
+          <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8] flex items-center gap-2">
+            <ShoppingBag className="w-5 h-5 text-[#C59A4A]" /> Passer commande &amp; gagner des points
+          </h3>
+
+          {/* Sélecteur menu du jour -> Ajouter au panier */}
+          <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-3.5 space-y-3">
+            <p className="text-xs text-[#C59A4A] font-semibold">1. Menu disponible du jour</p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={selectedMenuId}
+                onChange={(e) => setSelectedMenuId(e.target.value)}
+                className="flex-1 bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none"
+              >
+                {menuItems.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} — {m.price.toLocaleString("fr-FR")} FCFA (+{Math.max(1, Math.floor(m.price / 1000))} pts)
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={selectedQty}
+                onChange={(e) => setSelectedQty(Math.max(1, Number(e.target.value) || 1))}
+                className="w-20 bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8]"
+              />
+              <button
+                type="button"
+                onClick={handleAddToCart}
+                className="inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+              >
+                <Plus className="w-3.5 h-3.5" /> Panier
+              </button>
+            </div>
+
+            {cart.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#4A2C20]/40">
+                {cart.map((c) => {
+                  const lineTotal = c.price * c.quantity;
+                  const linePts = Math.max(1, Math.floor(lineTotal / 1000));
+                  return (
+                    <div key={c.id} className="flex items-center justify-between text-xs">
+                      <span className="text-[#E8D8B8]">
+                        {c.quantity}x {c.name}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[#C59A4A] font-semibold">
+                          {lineTotal.toLocaleString("fr-FR")} FCFA{" "}
+                          <span className="text-emerald-400 text-[11px]">(+{linePts} pts)</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFromCart(c.id)}
+                          className="text-red-400 hover:text-red-300"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex justify-between pt-2 border-t border-[#4A2C20]/40 text-sm font-bold text-[#C59A4A]">
+                  <span>Total panier</span>
+                  <span>
+                    {cartTotal.toLocaleString("fr-FR")} FCFA{" "}
+                    <span className="text-emerald-400 text-xs">(+{estimatedPoints} pts)</span>
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleOrder} className="space-y-3">
+            {/* Coordonnées client pré-remplies */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                required
+                placeholder="Prénom *"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Nom *"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+            </div>
+
+            {/* Indicatif +237 par défaut + 9 chiffres */}
+            <div className="flex gap-2">
+              <select
+                value={orderDial}
+                onChange={(e) => setOrderDial(e.target.value)}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#C59A4A] font-semibold outline-none"
+              >
+                {COUNTRY_CODES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              {orderDial === "Autre" && (
+                <input
+                  type="text"
+                  placeholder="+..."
+                  value={orderCustomDial}
+                  onChange={(e) => setOrderCustomDial(e.target.value)}
+                  className="w-20 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-2.5 py-2.5 text-xs text-[#E8D8B8] outline-none"
+                />
+              )}
+              <input
+                type="tel"
+                required
+                maxLength={orderDial === "+237" ? 9 : 15}
+                placeholder={orderDial === "+237" ? "6XXXXXXXX (9 chiffres) *" : "Numéro de téléphone *"}
+                value={orderPhone}
+                onChange={(e) => setOrderPhone(e.target.value.replace(/\D/g, ""))}
+                className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select
+                value={deliveryMode}
+                onChange={(e) => setDeliveryMode(e.target.value as DeliveryMode)}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none"
+              >
+                <option value="Sur place">Mode : Sur place</option>
+                <option value="À emporter">Mode : À emporter</option>
+                <option value="Livraison">Mode : Livraison à domicile</option>
+              </select>
+
+              <div className="flex gap-1.5">
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => handlePaymentMethodChange(e.target.value as PaymentMethod)}
+                  className="flex-1 bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none"
+                >
+                  <option value="Orange Money">Paiement : Orange Money</option>
+                  <option value="MTN Mobile Money">Paiement : MTN Mobile Money</option>
+                  <option value="Espèces en caisse">Paiement : Espèces en caisse</option>
+                  <option value="IWOPAY">Paiement instantané : IWOPAY</option>
+                </select>
+                {(paymentMethod === "Orange Money" || paymentMethod === "MTN Mobile Money") && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentGuideOpen(true)}
+                    title="Voir la procédure de paiement"
+                    className="px-2.5 rounded-xl bg-[#C59A4A]/20 border border-[#C59A4A]/40 text-[#C59A4A]"
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Formulaire complet de livraison si Livraison */}
+            {deliveryMode === "Livraison" && (
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/35 rounded-xl p-3 space-y-2.5">
+                <p className="text-[11px] uppercase tracking-wider text-[#C59A4A] font-semibold">
+                  Informations de livraison
+                </p>
+                <input
+                  type="text"
+                  required
+                  placeholder="Quartier & Adresse exacte à Yaoundé *"
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Point de repère (ex: face pharmacie...)"
+                    value={deliveryLandmark}
+                    onChange={(e) => setDeliveryLandmark(e.target.value)}
+                    className="bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Tél. destinataire (si différent)"
+                    value={deliveryRecipientPhone}
+                    onChange={(e) => setDeliveryRecipientPhone(e.target.value)}
+                    className="bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {(paymentMethod === "Orange Money" || paymentMethod === "MTN Mobile Money") && (
+              <div className="bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-[#C59A4A]">
+                    Preuve de paiement {paymentMethod} (obligatoire pour valider) :
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentGuideOpen(true)}
+                    className="text-[11px] underline text-[#C59A4A]"
+                  >
+                    Procédure pas à pas
+                  </button>
+                </div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleProofUpload}
+                  className="text-xs text-[#E8D8B8]/70"
+                />
+                {paymentProofUrl && (
+                  <p className="text-[11px] text-emerald-400">✓ Capture prête à l&apos;envoi</p>
+                )}
+              </div>
+            )}
+
+            {paymentMethod === "IWOPAY" && (
+              <input
+                type="text"
+                required
+                placeholder="Numéro de commande enregistré sur IWOPAY *"
+                value={iwopayOrderNumber}
+                onChange={(e) => setIwopayOrderNumber(e.target.value)}
+                className="w-full bg-[#0F0D0A] border border-[#C59A4A]/40 rounded-xl px-3.5 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+              />
+            )}
+
+            {/* Carte cadeau + Code promo */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select
+                value={rewardCodeUsed}
+                onChange={(e) => setRewardCodeUsed(e.target.value)}
+                className="bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3 py-2.5 text-xs text-[#E8D8B8] outline-none"
+              >
+                <option value="">Carte cadeau fidélité (optionnel)</option>
+                {availableRewards.map((r) => (
+                  <option key={r.id} value={r.code}>
+                    {r.code} — {r.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Tag className="w-3.5 h-3.5 text-[#C59A4A]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Code promo (optionnel)"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl pl-8 pr-3 py-2.5 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+                />
+              </div>
+            </div>
+
+            <textarea
+              rows={2}
+              placeholder="Informations complémentaires (allergies, cuisson, instructions...)..."
+              value={extraNotes}
+              onChange={(e) => setExtraNotes(e.target.value)}
+              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-3.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+
+            <button
+              type="submit"
+              disabled={cart.length === 0}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm disabled:opacity-40"
+            >
+              Valider ma commande ({cartTotal.toLocaleString("fr-FR")} FCFA · +{estimatedPoints} pts)
+            </button>
+          </form>
+
+          {orders.length > 0 && (
+            <div className="pt-3 border-t border-[#4A2C20]/50 space-y-2">
+              <p className="text-xs font-semibold text-[#E8D8B8]/70">Historique &amp; suivi commandes</p>
+              {orders.slice(0, 5).map((o) => (
+                <div
+                  key={o.id}
+                  className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-3 py-2.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="truncate font-medium text-[#E8D8B8]">
+                      {o.itemsSummary} · {o.amountFcfa.toLocaleString("fr-FR")} FCFA{" "}
+                      <span className="text-emerald-400">(+{o.pointsEarned} pts)</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#4A2C20]/60 text-[#C59A4A] flex-shrink-0">
+                      {o.status}
+                    </span>
+                  </div>
+                  {o.supportNotes && o.supportNotes.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-[#4A2C20]/40">
+                      {o.supportNotes.map((n) => (
+                        <p key={n.id} className="text-[11px] text-[#E8D8B8]/75">
+                          <strong className="text-[#C59A4A]">{n.author} :</strong> {n.text}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ── POP-UP DIRECTIVES DE PAIEMENT ORANGE MONEY / MTN MOMO ── */}
+      {paymentGuideOpen &&
+        (paymentMethod === "Orange Money" || paymentMethod === "MTN Mobile Money") && (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setPaymentGuideOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1a1614] border border-[#C59A4A]/50 rounded-3xl p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#C59A4A]">
+                  Procédure de paiement · {paymentMethod}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPaymentGuideOpen(false)}
+                  className="text-[#E8D8B8]/50 hover:text-[#E8D8B8]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Visuel officiel du marchand */}
+              <div className="rounded-2xl overflow-hidden border border-[#4A2C20]/60 bg-[#0F0D0A]">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={
+                    paymentMethod === "MTN Mobile Money"
+                      ? "/images/payments/mtn-momo.jpg"
+                      : "/images/payments/orange-money.jpg"
+                  }
+                  alt={paymentMethod}
+                  className="w-full max-h-64 object-contain mx-auto"
+                />
+              </div>
+
+              {/* Étapes pas à pas */}
+              <ol className="space-y-2 text-xs text-[#E8D8B8]/85 bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-2xl p-4 list-decimal list-inside">
+                {paymentMethod === "MTN Mobile Money" ? (
+                  <>
+                    <li>
+                      Composez <strong className="text-[#C59A4A]">*126*4*25262507*{cartTotal || "Montant"}#</strong> (ou scannez le QR MoMo Pay) — Marchand : <strong>CHREOL EMPIRE SARL</strong>.
+                    </li>
+                    <li>
+                      Vérifiez le montant exact (<strong className="text-[#C59A4A]">{cartTotal.toLocaleString("fr-FR")} FCFA</strong>) et confirmez avec votre code PIN.
+                    </li>
+                    <li>
+                      Faites une <strong>capture d&apos;écran</strong> du SMS / reçu de confirmation.
+                    </li>
+                  </>
+                ) : (
+                  <>
+                    <li>
+                      Composez <strong className="text-[#C59A4A]">#150*47#</strong> avec le code marchand <strong className="text-[#C59A4A]">1052061</strong> (ou scannez le QR via <strong>Max it CM</strong>) — Marchand : <strong>CHREOL EMPIRE SARL</strong>.
+                    </li>
+                    <li>
+                      Entrez le montant exact (<strong className="text-[#C59A4A]">{cartTotal.toLocaleString("fr-FR")} FCFA</strong>) et validez avec votre code secret.
+                    </li>
+                    <li>
+                      Faites une <strong>capture d&apos;écran</strong> du reçu de confirmation.
+                    </li>
+                  </>
+                )}
+              </ol>
+
+              <p className="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-xl px-3.5 py-2.5">
+                ⚠️ <strong>Obligatoire :</strong> la preuve de paiement (capture d&apos;écran) est nécessaire pour valider et soumettre votre commande.
+              </p>
+
+              {/* Changer de mode de paiement */}
+              <div className="space-y-2">
+                <p className="text-[11px] text-[#E8D8B8]/50">Changer de mode de paiement :</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["Orange Money", "MTN Mobile Money", "Espèces en caisse", "IWOPAY"] as PaymentMethod[]).map(
+                    (pm) => (
+                      <button
+                        key={pm}
+                        type="button"
+                        onClick={() => handlePaymentMethodChange(pm)}
+                        className={`py-2 px-3 rounded-xl text-xs font-semibold border ${
+                          paymentMethod === pm
+                            ? "bg-[#C59A4A] text-[#171310] border-[#C59A4A]"
+                            : "bg-[#0F0D0A] text-[#E8D8B8]/70 border-[#4A2C20]/70"
+                        }`}
+                      >
+                        {pm}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPaymentGuideOpen(false)}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] font-bold text-sm"
+              >
+                J&apos;ai compris — Joindre ma capture
+              </button>
+            </div>
+          </div>
+        )}
+    </div>
+  );
+}
