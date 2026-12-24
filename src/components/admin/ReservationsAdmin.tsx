@@ -69,6 +69,10 @@ export default function ReservationsAdmin() {
   const [duplicating, setDuplicating] = useState<string | null>(null);
   const [reminding, setReminding] = useState<string | null>(null);
   const [remindNotice, setRemindNotice] = useState<Record<string, string>>({});
+  const [rescheduleTargetId, setRescheduleTargetId] = useState<string | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleTime, setRescheduleTime] = useState("");
+  const [rescheduleNote, setRescheduleNote] = useState("");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -117,19 +121,38 @@ export default function ReservationsAdmin() {
     load();
   }, [load]);
 
-  const updateStatus = async (id: string, status: string) => {
-    const statusNote = notes[id]?.trim() || undefined;
+  const updateStatus = async (
+    id: string,
+    status: string,
+    extra?: { date?: string; time?: string; statusNote?: string },
+  ) => {
+    const statusNote = extra?.statusNote?.trim() || notes[id]?.trim() || undefined;
     setUpdating(id + status);
+    setError(null);
     try {
       const res = await fetch(`/api/reservations/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, statusNote }),
+        body: JSON.stringify({
+          status,
+          statusNote,
+          ...(extra?.date ? { date: extra.date } : {}),
+          ...(extra?.time ? { time: extra.time } : {}),
+        }),
       });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Échec de la mise à jour du statut.");
+        return;
+      }
       if (data.whatsappLink) {
         setWhatsappLinks((prev) => ({ ...prev, [id]: data.whatsappLink }));
+      }
+      if (status === "RESCHEDULED") {
+        setRescheduleTargetId(null);
+        setRescheduleDate("");
+        setRescheduleTime("");
+        setRescheduleNote("");
       }
       await load();
     } catch {
@@ -429,7 +452,17 @@ export default function ReservationsAdmin() {
                           return (
                             <button
                               key={s}
-                              onClick={() => updateStatus(r.id, s)}
+                              type="button"
+                              onClick={() => {
+                                if (s === "RESCHEDULED") {
+                                  setRescheduleTargetId(r.id);
+                                  setRescheduleDate(r.date);
+                                  setRescheduleTime(r.time);
+                                  setRescheduleNote(notes[r.id] ?? "");
+                                  return;
+                                }
+                                void updateStatus(r.id, s);
+                              }}
                               disabled={isActive || isLoading}
                               className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border font-medium transition-all ${
                                 isActive
@@ -444,8 +477,99 @@ export default function ReservationsAdmin() {
                         })}
                       </div>
 
-                      {/* Actions — Dupliquer / Supprimer */}
-                      <div className="pt-3 border-t border-[#4A2C20]/20 flex items-center gap-2">
+                      {/* Formulaire obligatoire pour réservation décalée */}
+                      {rescheduleTargetId === r.id && (
+                        <div className="mt-3 p-3.5 rounded-xl bg-[#0F0D0A] border border-blue-500/40 space-y-2.5 text-xs">
+                          <p className="text-blue-300 font-semibold">
+                            📅 Nouvelles informations obligatoires pour décaler cette réservation
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] text-[#E8D8B8]/55 mb-1">
+                                Nouvelle date *
+                              </label>
+                              <input
+                                type="date"
+                                required
+                                value={rescheduleDate}
+                                onChange={(e) => setRescheduleDate(e.target.value)}
+                                className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-lg px-2.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-blue-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-[#E8D8B8]/55 mb-1">
+                                Nouvelle heure *
+                              </label>
+                              <input
+                                type="time"
+                                required
+                                value={rescheduleTime}
+                                onChange={(e) => setRescheduleTime(e.target.value)}
+                                className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-lg px-2.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-blue-400"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-[#E8D8B8]/55 mb-1">
+                              Motif / note pour le client *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              placeholder="Ex: Demande client ≥ 4h avant, nouvelle table confirmée"
+                              value={rescheduleNote}
+                              onChange={(e) => setRescheduleNote(e.target.value)}
+                              className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-lg px-2.5 py-2 text-xs text-[#E8D8B8] outline-none focus:border-blue-400"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={
+                                updating === r.id + "RESCHEDULED" ||
+                                !rescheduleDate.trim() ||
+                                !rescheduleTime.trim() ||
+                                !rescheduleNote.trim()
+                              }
+                              onClick={() =>
+                                void updateStatus(r.id, "RESCHEDULED", {
+                                  date: rescheduleDate,
+                                  time: rescheduleTime,
+                                  statusNote: rescheduleNote,
+                                })
+                              }
+                              className="px-3.5 py-1.5 rounded-lg bg-blue-500 text-white font-bold disabled:opacity-40"
+                            >
+                              {updating === r.id + "RESCHEDULED"
+                                ? "Enregistrement…"
+                                : "Confirmer la nouvelle date/heure"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRescheduleTargetId(null)}
+                              className="px-3 py-1.5 rounded-lg border border-[#4A2C20]/70 text-[#E8D8B8]/70 hover:text-[#E8D8B8]"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Actions — Changer créneau / Dupliquer / Supprimer */}
+                      <div className="pt-3 border-t border-[#4A2C20]/20 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRescheduleTargetId(r.id);
+                            setRescheduleDate(r.date);
+                            setRescheduleTime(r.time);
+                            setRescheduleNote(notes[r.id] ?? "");
+                          }}
+                          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-[#C59A4A]/40 bg-[#C59A4A]/15 text-[#C59A4A] hover:brightness-125 transition-all"
+                        >
+                          <Clock className="w-3 h-3" />
+                          Changer créneau
+                        </button>
                         <button
                           onClick={() => duplicateReservation(r)}
                           disabled={duplicating === r.id}

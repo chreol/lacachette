@@ -23,7 +23,7 @@ export interface SlotAvailability {
   totalCapacity: number;
 }
 
-export const RESERVATION_DURATION_MINUTES = 120;
+export const RESERVATION_DURATION_MINUTES = 240; // 4 heures incluses selon la charte
 
 function timeToMinutes(timeStr: string): number {
   const [h, m] = timeStr.split(':').map(Number);
@@ -86,6 +86,9 @@ export async function getAvailableSlots(date: string, space: string): Promise<Sl
 
   const slotsAvailability: SlotAvailability[] = [];
   const isPrivatisationVIPAllFull = space === 'privatisation-vip' && reservations.length > 0;
+  // Capacité cumulée globale de la salle sur toute la journée (ouverture → fermeture)
+  const totalDayGuests = reservations.reduce((sum, res) => sum + res.guests, 0);
+  const dailyRemaining = Math.max(0, config.capacity - totalDayGuests);
 
   for (const slotTime of daySlots) {
     let slotMins = clockToMinutes(slotTime, false);
@@ -99,15 +102,11 @@ export async function getAvailableSlots(date: string, space: string): Promise<Sl
     let hasExclusive = false;
 
     for (const res of reservations) {
-      // timeToMinutes handles standard times. Note that DB time must be like '12:00'
-      let resMins = 0;
       const [h, m] = res.time.split(':').map(Number);
-      resMins = h * 60 + m;
+      let resMins = h * 60 + m;
       if (resMins < 6 * 60) resMins += 24 * 60;
-      
       const resEndMins = resMins + RESERVATION_DURATION_MINUTES;
 
-      // Overlaps if the slot falls within [resMins, resMins + duration)
       if (slotMins >= resMins && slotMins < resEndMins) {
         overlappingGuests += res.guests;
         if (config.exclusive) {
@@ -116,7 +115,8 @@ export async function getAvailableSlots(date: string, space: string): Promise<Sl
       }
     }
 
-    let remainingCapacity = config.capacity - overlappingGuests;
+    // Plusieurs personnes peuvent réserver la même salle jusqu'au maximum cumulé de la journée
+    let remainingCapacity = Math.min(config.capacity - overlappingGuests, dailyRemaining);
     
     if (hasExclusive || isPrivatisationVIPAllFull) {
       remainingCapacity = 0;

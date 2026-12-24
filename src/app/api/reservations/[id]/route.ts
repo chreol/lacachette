@@ -49,6 +49,15 @@ export async function PATCH(
   }
 
   const { status, statusNote, date, time } = parsed.data;
+  if (status === "RESCHEDULED" && (!date || !time)) {
+    return NextResponse.json(
+      {
+        error:
+          "Pour une réservation décalée, la nouvelle date et la nouvelle heure sont obligatoires.",
+      },
+      { status: 400 },
+    );
+  }
   const policies = await getReservationPolicies();
   const currentPolicy = policies[id];
   const spaceKey = fromPrismaSpaceChoice(existing.space);

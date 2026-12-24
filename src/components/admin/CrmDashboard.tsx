@@ -1095,16 +1095,44 @@ export default function CrmDashboard({
                   key={t.id}
                   className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span
-                      className="text-xs font-bold px-3 py-1 rounded-full text-[#171310]"
+                      className="text-xs font-bold px-3 py-1 rounded-full text-[#171310] truncate"
                       style={{ backgroundColor: t.color || "#C59A4A" }}
                     >
                       {t.name}
                     </span>
-                    <span className="text-xs text-[#E8D8B8]/60">
-                      {members.length} membre{members.length > 1 ? "s" : ""} · {avg}% moy.
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-[#E8D8B8]/60">
+                        {members.length} membre{members.length > 1 ? "s" : ""} · {avg}% moy.
+                      </span>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          title={`Destituer l'équipe ${t.name}`}
+                          onClick={() => {
+                            if (
+                              !confirm(
+                                `Destituer l'équipe « ${t.name} » ? Ses ${members.length} membre(s) seront détachés (sans équipe) mais conservés.`,
+                              )
+                            ) {
+                              return;
+                            }
+                            const next: CrmData = {
+                              ...data,
+                              teams: data.teams.filter((tm) => tm.id !== t.id),
+                              workers: data.workers.map((w) =>
+                                w.teamId === t.id ? { ...w, teamId: "" } : w,
+                              ),
+                            };
+                            void persistData(next, `Équipe « ${t.name} » destituée`);
+                          }}
+                          className="p-1.5 rounded-lg text-red-400/60 hover:text-red-300 hover:bg-red-950/40 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="space-y-2">
                     {members.map((w) => {
@@ -1141,14 +1169,31 @@ export default function CrmDashboard({
                         <div className="flex items-center gap-2 flex-shrink-0">
                           <span className="text-xs font-bold text-[#C59A4A]">{w.performanceScore}%</span>
                           {isAdmin && (
-                            <button
-                              type="button"
-                              onClick={() => openEditWorker(w)}
-                              title="Modifier cet équipier"
-                              className="p-1.5 rounded-lg text-[#E8D8B8]/40 hover:text-[#C59A4A] hover:bg-[#4A2C20]/40 transition-colors"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditWorker(w)}
+                                title="Modifier cet équipier"
+                                className="p-1.5 rounded-lg text-[#E8D8B8]/40 hover:text-[#C59A4A] hover:bg-[#4A2C20]/40 transition-colors"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!confirm(`Supprimer ${w.name} (${w.role}) du personnel ?`)) return;
+                                  const next: CrmData = {
+                                    ...data,
+                                    workers: data.workers.filter((wk) => wk.id !== w.id),
+                                  };
+                                  void persistData(next, `${w.name} supprimé du personnel`);
+                                }}
+                                title="Supprimer cet équipier"
+                                className="p-1.5 rounded-lg text-red-400/45 hover:text-red-300 hover:bg-red-950/40 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -1796,14 +1841,42 @@ export default function CrmDashboard({
               onChange={(e) => setWorkerForm({ ...workerForm, name: e.target.value })}
               className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
             />
-            <input
-              type="text"
-              required
-              placeholder="Poste / Rôle"
-              value={workerForm.role}
-              onChange={(e) => setWorkerForm({ ...workerForm, role: e.target.value })}
-              className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
-            />
+            <div className="space-y-1.5">
+              <input
+                type="text"
+                required
+                placeholder="Poste / Rôle (ex: Chef d'équipe, Chef cuisinier…)"
+                value={workerForm.role}
+                onChange={(e) => setWorkerForm({ ...workerForm, role: e.target.value })}
+                className="w-full bg-[#0F0D0A] border border-[#4A2C20]/70 rounded-xl px-4 py-2.5 text-sm text-[#E8D8B8]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  "Chef d'équipe",
+                  "Chef cuisinier",
+                  "Chef nettoyage",
+                  "Chef barman",
+                  "Serveur",
+                  "Barman",
+                  "Cuisinier",
+                  "Plongeur",
+                  "Hôtesse",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setWorkerForm({ ...workerForm, role: preset })}
+                    className={`px-2 py-1 rounded-lg text-[10px] border transition-colors ${
+                      workerForm.role === preset
+                        ? "bg-[#C59A4A] text-[#171310] border-[#C59A4A] font-bold"
+                        : "bg-[#0F0D0A] text-[#E8D8B8]/65 border-[#4A2C20]/60 hover:border-[#C59A4A]/50"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={workerForm.teamId}

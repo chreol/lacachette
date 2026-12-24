@@ -16,7 +16,6 @@ import {
   Minus,
   Trash2,
   UtensilsCrossed,
-  MessageCircle,
   Users,
   Star,
   History,
@@ -35,6 +34,7 @@ import {
 } from "lucide-react";
 import PasswordInput from "@/components/ui/PasswordInput";
 import ReservationPolicyCard from "@/components/ReservationPolicyCard";
+import ErrorModal from "@/components/ui/ErrorModal";
 import {
   formatMemberNumber,
   type CustomerReward,
@@ -61,6 +61,19 @@ interface PublicCustomer {
   referralsCount?: number;
   referralPointsEarned?: number;
   referredByCode?: string;
+}
+
+interface ClientReservation {
+  id: string;
+  date: string;
+  time: string;
+  endTime?: string;
+  guests: number;
+  space: string;
+  status: string;
+  statusNote?: string | null;
+  depositAmountFcfa?: number;
+  createdAt: string;
 }
 
 interface CartItem {
@@ -171,9 +184,11 @@ export default function CustomerLoyaltyPortal({
   const [mode, setMode] = useState<"login" | "register" | "forgot_request" | "forgot_reset">("login");
   const [customer, setCustomer] = useState<PublicCustomer | null>(null);
   const [orders, setOrders] = useState<LoyaltyOrder[]>([]);
+  const [clientReservations, setClientReservations] = useState<ClientReservation[]>([]);
   const [tiers, setTiers] = useState<LoyaltyTier[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Auth form
@@ -283,14 +298,22 @@ export default function CustomerLoyaltyPortal({
     let active = true;
     fetch("/api/loyalty", { cache: "no-store" })
       .then((r) => r.json())
-      .then((json: { customer?: PublicCustomer | null; orders?: LoyaltyOrder[]; tiers?: LoyaltyTier[] }) => {
-        if (!active) return;
-        const c = json.customer ?? null;
-        setCustomer(c);
-        if (c) prefillFromCustomer(c);
-        setOrders(Array.isArray(json.orders) ? json.orders : []);
-        setTiers(Array.isArray(json.tiers) ? json.tiers : []);
-      })
+      .then(
+        (json: {
+          customer?: PublicCustomer | null;
+          orders?: LoyaltyOrder[];
+          reservations?: ClientReservation[];
+          tiers?: LoyaltyTier[];
+        }) => {
+          if (!active) return;
+          const c = json.customer ?? null;
+          setCustomer(c);
+          if (c) prefillFromCustomer(c);
+          setOrders(Array.isArray(json.orders) ? json.orders : []);
+          setClientReservations(Array.isArray(json.reservations) ? json.reservations : []);
+          setTiers(Array.isArray(json.tiers) ? json.tiers : []);
+        },
+      )
       .catch(() => {})
       .finally(() => {
         if (active) setLoading(false);
@@ -697,18 +720,28 @@ export default function CustomerLoyaltyPortal({
           iwopayOrderNumber: resIwopayRef || undefined,
         }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; retryAfterSeconds?: number };
       if (!res.ok) {
         setError(json.error ?? "Impossible d'enregistrer la réservation.");
+        if (typeof json.retryAfterSeconds === "number" && json.retryAfterSeconds > 0) {
+          setRetryAfterSeconds(json.retryAfterSeconds);
+        }
         return;
       }
       setNotice(
         resRemind2h
-          ? "Réservation enregistrée ! Un email de rappel vous sera envoyé 2 heures avant votre rendez-vous."
-          : "Réservation de table/salon enregistrée ! Vous recevrez une confirmation.",
+          ? "Réservation enregistrée ! Un email de rappel (avec la charte PDF) vous sera envoyé."
+          : "Réservation de table/salon enregistrée ! Vous recevrez une confirmation avec la charte PDF.",
       );
       setResMessage("");
       setResSlotsRefreshKey((k) => k + 1);
+      // Recharge l'historique des réservations du client
+      fetch("/api/loyalty", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d: { reservations?: ClientReservation[] }) => {
+          if (Array.isArray(d.reservations)) setClientReservations(d.reservations);
+        })
+        .catch(() => {});
     } catch {
       setError("Erreur réseau lors de la réservation.");
     } finally {
@@ -1107,37 +1140,67 @@ export default function CustomerLoyaltyPortal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSelectedOrder(completedOrder)}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+            >
+              <Eye className="w-3.5 h-3.5" /> Récapitulatif
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedOrder(null);
+                setPortalTab("order");
+              }}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <History className="w-3.5 h-3.5 text-[#C59A4A]" /> Historique commandes
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedOrder(null);
+                setPortalTab("profile");
+              }}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <User className="w-3.5 h-3.5 text-[#C59A4A]" /> Mon profil
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedOrder(null);
+                setPortalTab("reserve");
+              }}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
+            >
+              <CalendarDays className="w-3.5 h-3.5 text-[#C59A4A]" /> Réserver une table
+            </button>
             <Link
               href="/carte"
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
             >
-              <UtensilsCrossed className="w-3.5 h-3.5 text-[#C59A4A]" /> Menu
+              <UtensilsCrossed className="w-3.5 h-3.5 text-[#C59A4A]" /> Autres services &amp; Menu
             </Link>
-            <button
-              type="button"
-              onClick={() => setCompletedOrder(null)}
+            <Link
+              href="/"
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
             >
-              <History className="w-3.5 h-3.5 text-[#C59A4A]" /> Historique
-            </button>
+              <Sparkles className="w-3.5 h-3.5 text-[#C59A4A]" /> Visite guidée du site
+            </Link>
             <Link
               href="/avis-chat"
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#C59A4A]/50 hover:bg-[#C59A4A] hover:text-[#171310] text-xs font-semibold text-[#C59A4A]"
             >
               <Star className="w-3.5 h-3.5" /> Laisser un avis
-            </Link>
-            <Link
-              href="/avis-chat"
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
-            >
-              <MessageCircle className="w-3.5 h-3.5 text-[#C59A4A]" /> Chat public
             </Link>
             <Link
               href="/equipe"
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 hover:border-[#C59A4A] text-xs font-semibold text-[#E8D8B8]"
             >
-              <Users className="w-3.5 h-3.5 text-[#C59A4A]" /> Contacter Staff
+              <Users className="w-3.5 h-3.5 text-[#C59A4A]" /> Contacter le Staff
             </Link>
           </div>
         </div>
@@ -1580,6 +1643,7 @@ export default function CustomerLoyaltyPortal({
           <ReservationPolicyCard
             space={resSpace}
             time={resTime}
+            initialPhone={customer.phone}
             accepted={resConditionsAccepted}
             onAcceptedChange={setResConditionsAccepted}
             depositPaymentMethod={resDepositMethod}
@@ -1597,6 +1661,43 @@ export default function CustomerLoyaltyPortal({
           >
             {resSubmitting ? "Envoi…" : "Confirmer ma réservation"}
           </button>
+
+          {/* Historique des réservations du client */}
+          <div className="pt-4 mt-2 border-t border-[#4A2C20]/50 space-y-2.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#C59A4A] flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5" /> Historique de mes réservations ({clientReservations.length})
+            </h4>
+            {clientReservations.length === 0 ? (
+              <p className="text-xs text-[#E8D8B8]/45">Aucune réservation enregistrée pour ce compte.</p>
+            ) : (
+              <div className="space-y-2">
+                {clientReservations.map((r) => (
+                  <div
+                    key={r.id}
+                    className="bg-[#0F0D0A] border border-[#4A2C20]/55 rounded-xl px-3.5 py-2.5 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#E8D8B8]">
+                        {r.date} · {r.time}{r.endTime ? ` → ${r.endTime}` : ""} ({r.guests} pers.)
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#4A2C20]/65 text-[#C59A4A]">
+                        {r.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#E8D8B8]/60">
+                      Espace : <strong>{r.space}</strong>
+                      {typeof r.depositAmountFcfa === "number"
+                        ? ` · Acompte : ${r.depositAmountFcfa.toLocaleString("fr-FR")} FCFA`
+                        : ""}
+                    </p>
+                    {r.statusNote && (
+                      <p className="text-[11px] text-[#C59A4A]/85 italic">Note : {r.statusNote}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </form>
       )}
 
@@ -2529,6 +2630,16 @@ export default function CustomerLoyaltyPortal({
           </div>
         </div>
       )}
+
+      {/* Pop-up d'erreur avec X + décompte temps réel */}
+      <ErrorModal
+        message={error}
+        retryAfterSeconds={retryAfterSeconds}
+        onClose={() => {
+          setError(null);
+          setRetryAfterSeconds(null);
+        }}
+      />
     </div>
   );
 }

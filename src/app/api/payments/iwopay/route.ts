@@ -33,15 +33,12 @@ async function getCustomerId(): Promise<string | null> {
 const initiateSchema = z.object({
   operator: z.enum(["om", "momo"]),
   phone9Digits: z.string().regex(/^\d{9}$/, "Numéro à 9 chiffres requis"),
-  amount: z.number().int().min(500),
+  amount: z.number().int().min(500).max(5_000_000),
+  purpose: z.enum(["order", "deposit"]).optional().default("order"),
+  motif: z.string().trim().max(120).optional(),
 });
 
 export async function POST(request: NextRequest) {
-  const customerId = await getCustomerId();
-  if (!customerId) {
-    return NextResponse.json({ error: "Connexion client requise" }, { status: 401 });
-  }
-
   let body: unknown;
   try {
     body = await request.json();
@@ -55,6 +52,14 @@ export async function POST(request: NextRequest) {
       { error: parsed.error.issues[0]?.message ?? "Données invalides" },
       { status: 400 },
     );
+  }
+
+  // Pour les commandes client, connexion requise ; autorisé pour les acomptes de réservation
+  if (parsed.data.purpose !== "deposit") {
+    const customerId = await getCustomerId();
+    if (!customerId) {
+      return NextResponse.json({ error: "Connexion client requise" }, { status: 401 });
+    }
   }
 
   const operator: IwopayOperator = parsed.data.operator;
@@ -76,7 +81,9 @@ export async function POST(request: NextRequest) {
       phone9Digits: parsed.data.phone9Digits,
       operator,
       externalId,
-      motif: "Commande La Cachette",
+      motif:
+        parsed.data.motif ??
+        (parsed.data.purpose === "deposit" ? "Acompte Réservation La Cachette" : "Commande La Cachette"),
     });
 
     if (!result.ok) {

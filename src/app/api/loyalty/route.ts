@@ -5,6 +5,10 @@ import { z } from "zod";
 import { hashPassword, verifyPassword } from "@/lib/auth";
 import { getSession } from "@/lib/session";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { prisma } from "@/lib/prisma";
+import { fromPrismaSpaceChoice } from "@/lib/reservation-mapping";
+import { getReservationPolicies } from "@/lib/reservation-reminders";
+import { computeEndTime, getSpaceDeposit } from "@/lib/reservation-policy";
 import { escapeHtml, sendEmail } from "@/lib/email";
 import { vipRegistrationEmail } from "@/lib/email-templates";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
@@ -244,9 +248,45 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ customer: null, orders: [], tiers: LOYALTY_TIERS });
     }
     const orders = data.loyaltyOrders.filter((o) => o.customerId === found.id);
+    // Historique des réservations du client (par email ou téléphone)
+    const phoneDigits = found.phone.replace(/\D/g, "").slice(-9);
+    const emailLower = found.email.toLowerCase();
+    const [allRes, policies] = await Promise.all([
+      prisma.reservation.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+      getReservationPolicies(),
+    ]);
+    const reservations = allRes
+      .filter((r) => {
+        const rEmail = r.email?.trim().toLowerCase() ?? "";
+        const rPhone = r.phone.replace(/\D/g, "").slice(-9);
+        return (
+          (emailLower !== "" && rEmail === emailLower) ||
+          (phoneDigits.length >= 8 && rPhone === phoneDigits)
+        );
+      })
+      .map((r) => {
+        const spaceKey = fromPrismaSpaceChoice(r.space);
+        const policy = policies[r.id];
+        return {
+          id: r.id,
+          date: r.date,
+          time: r.time,
+          endTime: policy?.endTime ?? computeEndTime(r.time),
+          guests: r.guests,
+          space: spaceKey,
+          status: r.status,
+          statusNote: r.statusNote,
+          depositAmountFcfa: policy?.depositAmountFcfa ?? getSpaceDeposit(spaceKey),
+          createdAt: r.createdAt,
+        };
+      });
     return NextResponse.json({
       customer: sanitizeCustomer(found),
       orders,
+      reservations,
       tiers: LOYALTY_TIERS,
     });
   } catch {

@@ -9,6 +9,7 @@ import { liveEvents as fallbackEvents, ReservationForm, type LiveEvent } from '@
 import { addDaysYmd, isClosedDate, weekdayFromYmd, ymdInYaounde } from '@/lib/opening-hours';
 import WhatsAppPhoneField from '@/components/WhatsAppPhoneField';
 import ReservationPolicyCard from '@/components/ReservationPolicyCard';
+import ErrorModal from '@/components/ui/ErrorModal';
 
 interface SlotAvailability {
   time: string;
@@ -166,10 +167,12 @@ export default function ReservationSection({ events = fallbackEvents }: { events
   const [depositPaymentMethod, setDepositPaymentMethod] = useState('À régler sur confirmation');
   const [depositProofUrl, setDepositProofUrl] = useState('');
   const [iwopayOrderNumber, setIwopayOrderNumber] = useState('');
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setRetryAfterSeconds(null);
     if (!conditionsAccepted) {
       setError("Veuillez accepter la charte de réservation et d'acompte pour continuer.");
       return;
@@ -192,6 +195,9 @@ export default function ReservationSection({ events = fallbackEvents }: { events
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error ?? "Une erreur est survenue, veuillez réessayer.");
+        if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+          setRetryAfterSeconds(data.retryAfterSeconds);
+        }
         return;
       }
 
@@ -545,6 +551,7 @@ export default function ReservationSection({ events = fallbackEvents }: { events
                 <ReservationPolicyCard
                   space={formState.space}
                   time={formState.time}
+                  initialPhone={formState.phone}
                   accepted={conditionsAccepted}
                   onAcceptedChange={setConditionsAccepted}
                   depositPaymentMethod={depositPaymentMethod}
@@ -597,6 +604,14 @@ export default function ReservationSection({ events = fallbackEvents }: { events
           </div>
         </motion.div>
       </div>
+      <ErrorModal
+        message={error}
+        retryAfterSeconds={retryAfterSeconds}
+        onClose={() => {
+          setError(null);
+          setRetryAfterSeconds(null);
+        }}
+      />
     </section>
   );
 }

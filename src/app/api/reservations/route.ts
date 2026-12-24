@@ -97,14 +97,24 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const since = new Date(Date.now() - 10 * 60 * 1000);
+  const cooldownMs = 10 * 60 * 1000;
+  const since = new Date(Date.now() - cooldownMs);
   const recent = await prisma.reservation.findMany({
     where: { createdAt: { gte: since } },
-    select: { phone: true },
+    select: { phone: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
   });
-  if (recent.some((row) => row.phone.replace(/\D/g, "") === phoneDigits)) {
+  const matchingRecent = recent.find((row) => row.phone.replace(/\D/g, "") === phoneDigits);
+  if (matchingRecent) {
+    const elapsedMs = Date.now() - new Date(matchingRecent.createdAt).getTime();
+    const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 1000));
+    const mins = Math.floor(retryAfterSeconds / 60);
+    const secs = String(retryAfterSeconds % 60).padStart(2, "0");
     return NextResponse.json(
-      { error: "Une demande vient déjà d'être envoyée avec ce numéro. Réessayez dans quelques minutes." },
+      {
+        error: `Une demande vient déjà d'être envoyée avec ce numéro. Réessayez dans ${mins}:${secs}.`,
+        retryAfterSeconds,
+      },
       { status: 429 },
     );
   }

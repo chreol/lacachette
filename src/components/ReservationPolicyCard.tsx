@@ -1,6 +1,8 @@
 "use client";
 
-import { ChevronDown, Clock, ShieldAlert, CreditCard, Upload } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, Clock, ShieldAlert, CreditCard, Upload, Zap } from "lucide-react";
+import IwopayPaymentModal from "@/components/IwopayPaymentModal";
 import {
   DEPOSIT_PAYMENT_METHODS,
   RESERVATION_POLICY_RULES,
@@ -11,6 +13,7 @@ import {
 interface ReservationPolicyCardProps {
   space: string;
   time: string;
+  initialPhone?: string;
   accepted: boolean;
   onAcceptedChange: (val: boolean) => void;
   depositPaymentMethod: string;
@@ -24,6 +27,7 @@ interface ReservationPolicyCardProps {
 export default function ReservationPolicyCard({
   space,
   time,
+  initialPhone = "",
   accepted,
   onAcceptedChange,
   depositPaymentMethod,
@@ -33,6 +37,7 @@ export default function ReservationPolicyCard({
   iwopayOrderNumber = "",
   onIwopayOrderNumberChange,
 }: ReservationPolicyCardProps) {
+  const [iwopayOpen, setIwopayOpen] = useState(false);
   const deposit = getSpaceDeposit(space);
   const endTime = time ? computeEndTime(time) : "";
   const isManualDeposit =
@@ -158,15 +163,39 @@ export default function ReservationPolicyCard({
         )}
 
         {depositPaymentMethod === "IWOPAY" && onIwopayOrderNumberChange && (
-          <input
-            type="text"
-            placeholder="Référence / N° transaction IWOPAY (opt.)"
-            value={iwopayOrderNumber}
-            onChange={(e) => onIwopayOrderNumberChange(e.target.value)}
-            className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
-          />
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setIwopayOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#C59A4A] to-[#B86B32] text-[#171310] text-xs font-bold hover:opacity-95"
+            >
+              <Zap className="w-4 h-4" />
+              {iwopayOrderNumber
+                ? `Paiement IWOPAY initié (${iwopayOrderNumber})`
+                : `Payer l'acompte (${deposit.toLocaleString("fr-FR")} FCFA) via IWOPAY`}
+            </button>
+            <input
+              type="text"
+              placeholder="Référence / N° transaction IWOPAY (rempli automatiquement)"
+              value={iwopayOrderNumber}
+              onChange={(e) => onIwopayOrderNumberChange(e.target.value)}
+              className="w-full bg-[#1a1614] border border-[#4A2C20]/70 rounded-xl px-3 py-2 text-xs text-[#E8D8B8] outline-none focus:border-[#C59A4A]"
+            />
+          </div>
         )}
       </div>
+
+      <IwopayPaymentModal
+        open={iwopayOpen}
+        onClose={() => setIwopayOpen(false)}
+        amount={deposit}
+        initialPhone={initialPhone}
+        purpose="deposit"
+        motif={`Acompte Reservation La Cachette (${space})`}
+        onInitiated={(externalId) => {
+          onIwopayOrderNumberChange?.(externalId);
+        }}
+      />
 
       {/* Case d'acceptation obligatoire */}
       <label className="flex items-start gap-2.5 cursor-pointer rounded-xl bg-[#1a1614] border border-[#C59A4A]/45 px-3 py-2.5 text-[11px] leading-relaxed text-[#E8D8B8]/90">
