@@ -35,7 +35,13 @@ export interface StatusUpdateData {
   statusNote?: string;
 }
 
+function getEmailLogoUrl(): string {
+  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com").replace(/\/$/, "");
+  return `${siteUrl}/api/media/logo.webp`;
+}
+
 function emailLayout(content: string, preheader?: string): string {
+  const logoUrl = getEmailLogoUrl();
   const preheaderHtml = preheader
     ? `<div style="display: none; max-height: 0px; overflow: hidden;">${escapeHtml(preheader)}</div>`
     : '';
@@ -55,6 +61,7 @@ function emailLayout(content: string, preheader?: string): string {
         <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width: 600px; width: 100%; margin: 0 auto; background-color: #1a1614; border-top: 4px solid #C59A4A; border-radius: 4px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.5);">
           <tr>
             <td align="center" style="padding: 36px 30px 28px; background-color: #130f0d;">
+              <img src="${logoUrl}" width="72" height="72" alt="LA CACHETTE" style="display: block; margin: 0 auto 14px; border-radius: 50%; border: 2px solid #C59A4A; background: #171310; object-fit: cover;">
               <h1 style="margin: 0; font-family: 'Playfair Display', Georgia, serif; color: #C59A4A; font-size: 28px; font-weight: normal; letter-spacing: 3px;">LA CACHETTE</h1>
               <p style="margin: 8px 0 2px; color: #E8D8B8; font-size: 14px; font-style: italic; letter-spacing: 1px;">L&rsquo;ambiance se cache ici.</p>
               <p style="margin: 4px 0 0; color: #B86B32; font-size: 11px; text-transform: uppercase; letter-spacing: 2px;">Restaurant-Bar &middot; &Eacute;ki&eacute;, Yaound&eacute;</p>
@@ -422,6 +429,9 @@ export function vipRegistrationEmail(data: VipRegistrationEmailData): string {
           <tr>
             <td align="center"
                 style="background:#19130f;padding:38px 20px 30px;">
+
+              <img src="${getEmailLogoUrl()}" width="76" height="76" alt="LA CACHETTE"
+                   style="display:block;margin:0 auto 16px;border-radius:50%;border:2px solid #d9b477;background:#19130f;object-fit:cover;">
 
               <div style="font-size:29px;font-weight:bold;
                           letter-spacing:4px;color:#d9b477;">

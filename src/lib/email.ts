@@ -24,6 +24,18 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function ensureLogoInEmailHtml(html: string): string {
+  if (/logo\.webp/i.test(html)) return html;
+  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com").replace(/\/$/, "");
+  const logoUrl = `${siteUrl}/api/media/logo.webp`;
+  const banner = `<div style="text-align:center;background:#130f0d;padding:18px 16px;border-bottom:2px solid #C59A4A;border-radius:10px 10px 0 0;margin:0 auto 16px;max-width:600px;"><img src="${logoUrl}" width="64" height="64" alt="LA CACHETTE" style="display:block;margin:0 auto 6px;border-radius:50%;border:2px solid #C59A4A;background:#171310;object-fit:cover;"><div style="font-family:Georgia,serif;color:#C59A4A;font-size:16px;letter-spacing:3px;font-weight:bold;">LA CACHETTE</div></div>`;
+
+  if (/<body[^>]*>/i.test(html)) {
+    return html.replace(/(<body[^>]*>)/i, `$1${banner}`);
+  }
+  return `${banner}${html}`;
+}
+
 export async function sendEmail(input: SendEmailInput): Promise<void> {
   const apiKey = process.env.BREVO_API_KEY;
   const fromEmail = process.env.EMAIL_FROM_ADDRESS;
@@ -33,6 +45,8 @@ export async function sendEmail(input: SendEmailInput): Promise<void> {
     console.error("[email] BREVO_API_KEY ou EMAIL_FROM_ADDRESS manquant — email non envoyé.");
     return;
   }
+
+  const finalHtml = ensureLogoInEmailHtml(input.html);
 
   const res = await fetch(BREVO_ENDPOINT, {
     method: "POST",
@@ -45,7 +59,7 @@ export async function sendEmail(input: SendEmailInput): Promise<void> {
       sender: { name: fromName, email: fromEmail },
       to: input.to,
       subject: input.subject,
-      htmlContent: input.html,
+      htmlContent: finalHtml,
       ...(input.replyTo ? { replyTo: { email: input.replyTo } } : {}),
       ...(input.attachments?.length ? { attachment: input.attachments } : {}),
     }),
