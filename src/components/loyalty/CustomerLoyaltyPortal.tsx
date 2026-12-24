@@ -35,6 +35,7 @@ import {
 import PasswordInput from "@/components/ui/PasswordInput";
 import ReservationPolicyCard from "@/components/ReservationPolicyCard";
 import ErrorModal from "@/components/ui/ErrorModal";
+import InactivityAutoRefresh from "@/components/InactivityAutoRefresh";
 import {
   formatMemberNumber,
   type CustomerReward,
@@ -261,6 +262,15 @@ export default function CustomerLoyaltyPortal({
   const [rewardCodeUsed, setRewardCodeUsed] = useState("");
   const [promoCode, setPromoCode] = useState("");
   const [completedOrder, setCompletedOrder] = useState<LoyaltyOrder | null>(null);
+  const [completedReservation, setCompletedReservation] = useState<{
+    id: string;
+    date: string;
+    time: string;
+    space: string;
+    guests: number;
+    depositMethod: string;
+    clientWhatsApp?: string;
+  } | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<LoyaltyOrder | null>(null);
 
   const prefillFromCustomer = (c: PublicCustomer) => {
@@ -699,6 +709,21 @@ export default function CustomerLoyaltyPortal({
       setError("Veuillez accepter la charte de réservation et d'acompte pour continuer.");
       return;
     }
+    if (
+      (resDepositMethod === "Orange Money" || resDepositMethod === "MTN Mobile Money") &&
+      !resDepositProof
+    ) {
+      setError(
+        `Veuillez joindre la preuve de paiement (capture d'écran) pour l'acompte par ${resDepositMethod}.`,
+      );
+      return;
+    }
+    if (resDepositMethod === "IWOPAY" && !resIwopayRef.trim()) {
+      setError(
+        "Veuillez d'abord initier et confirmer le paiement de l'acompte via le pop-up IWOPAY.",
+      );
+      return;
+    }
     setResSubmitting(true);
     try {
       const res = await fetch("/api/reservations", {
@@ -720,7 +745,12 @@ export default function CustomerLoyaltyPortal({
           iwopayOrderNumber: resIwopayRef || undefined,
         }),
       });
-      const json = (await res.json()) as { error?: string; retryAfterSeconds?: number };
+      const json = (await res.json()) as {
+        id?: string;
+        clientWhatsApp?: string;
+        error?: string;
+        retryAfterSeconds?: number;
+      };
       if (!res.ok) {
         setError(json.error ?? "Impossible d'enregistrer la réservation.");
         if (typeof json.retryAfterSeconds === "number" && json.retryAfterSeconds > 0) {
@@ -728,13 +758,26 @@ export default function CustomerLoyaltyPortal({
         }
         return;
       }
+      setCompletedReservation({
+        id: json.id ?? "",
+        date: resDate,
+        time: resTime,
+        space: resSpace,
+        guests: resGuests,
+        depositMethod: resDepositMethod,
+        clientWhatsApp: json.clientWhatsApp,
+      });
       setNotice(
         resRemind2h
-          ? "Réservation enregistrée ! Un email de rappel (avec la charte PDF) vous sera envoyé."
-          : "Réservation de table/salon enregistrée ! Vous recevrez une confirmation avec la charte PDF.",
+          ? "Réservation enregistrée ! Un email de confirmation (avec la charte PDF) et un rappel 2h avant vous seront envoyés."
+          : "Réservation enregistrée ! Un email de confirmation avec la charte PDF vous a été envoyé.",
       );
       setResMessage("");
+      setResDepositProof("");
+      setResIwopayRef("");
+      setResConditionsAccepted(false);
       setResSlotsRefreshKey((k) => k + 1);
+      window.scrollTo({ top: 0, behavior: "smooth" });
       // Recharge l'historique des réservations du client
       fetch("/api/loyalty", { cache: "no-store" })
         .then((r) => r.json())
@@ -1122,6 +1165,75 @@ export default function CustomerLoyaltyPortal({
       {error && (
         <div className="bg-red-950/50 border border-red-800/50 text-red-300 rounded-xl px-3.5 py-2.5 text-xs">
           {error}
+        </div>
+      )}
+
+      {/* Écran de confirmation après soumission d'une réservation */}
+      {completedReservation && (
+        <div className="bg-gradient-to-br from-[#1f1813] to-[#130f0d] border border-emerald-500/45 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 text-emerald-400">
+              <CheckCircle2 className="w-7 h-7 flex-shrink-0" />
+              <div>
+                <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
+                  Réservation transmise avec succès !
+                </h3>
+                <p className="text-xs text-[#E8D8B8]/70 mt-0.5">
+                  {completedReservation.date} à {completedReservation.time} · {completedReservation.space} ·{" "}
+                  {completedReservation.guests} pers. · Acompte : {completedReservation.depositMethod}
+                </p>
+                <p className="text-[11px] text-[#C59A4A] mt-1">
+                  La charte de réservation (PDF) vous a été envoyée par email.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCompletedReservation(null)}
+              aria-label="Fermer"
+              className="p-1.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-[#E8D8B8]/60 hover:text-[#E8D8B8]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {completedReservation.clientWhatsApp && (
+              <a
+                href={completedReservation.clientWhatsApp}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+              >
+                <Check className="w-3.5 h-3.5" /> WhatsApp
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedReservation(null);
+                setPortalTab("reserve");
+              }}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#C59A4A] text-[#171310] text-xs font-bold"
+            >
+              <History className="w-3.5 h-3.5" /> Mes réservations
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedReservation(null);
+                setPortalTab("order");
+              }}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs font-semibold text-[#E8D8B8]"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 text-[#C59A4A]" /> Commander
+            </button>
+            <Link
+              href={`/reservation/${completedReservation.id}`}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs font-semibold text-[#E8D8B8]"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#C59A4A]" /> Suivi en direct
+            </Link>
+          </div>
         </div>
       )}
 
@@ -2150,6 +2262,7 @@ export default function CustomerLoyaltyPortal({
             className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
             onClick={() => setPaymentGuideOpen(false)}
           >
+            <InactivityAutoRefresh />
             <div
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1a1614] border border-[#C59A4A]/50 rounded-3xl p-6 space-y-4 shadow-2xl"

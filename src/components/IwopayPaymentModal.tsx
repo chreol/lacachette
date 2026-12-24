@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { X, Zap, Smartphone, CheckCircle2, Loader2, AlertTriangle } from "lucide-react";
+import InactivityAutoRefresh from "@/components/InactivityAutoRefresh";
 
 function detectCameroonNetwork(digits9: string): "om" | "momo" {
   const clean = digits9.replace(/\D/g, "").slice(-9);
@@ -95,6 +96,7 @@ function IwopayModalContent({
       className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
+      <InactivityAutoRefresh />
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md bg-[#1a1614] border border-[#C59A4A]/55 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl"

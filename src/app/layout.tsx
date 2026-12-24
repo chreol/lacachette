@@ -3,7 +3,6 @@ import { Playfair_Display, Plus_Jakarta_Sans } from "next/font/google";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import ScrollJumpButtons from "@/components/ScrollJumpButtons";
 import TawkChat from "@/components/TawkChat";
-import InactivityAutoRefresh from "@/components/InactivityAutoRefresh";
 import {
   SITE_DESCRIPTION,
   SITE_NAME,
@@ -103,7 +102,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <ScrollJumpButtons />
         <WhatsAppButton />
         <TawkChat />
-        <InactivityAutoRefresh />
       </body>
     </html>
   );

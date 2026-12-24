@@ -19,33 +19,49 @@ export interface IwopayInitiateResponse {
   message?: string;
 }
 
+function readEnv(...names: string[]): string {
+  for (const name of names) {
+    const v = process.env[name]?.trim();
+    if (v) return v;
+  }
+  return "";
+}
+
+function getUsername(): string {
+  return readEnv("IWOMIPAY_USERNAME", "IWOPAY_USERNAME");
+}
+
+function getPassword(): string {
+  return readEnv("IWOMIPAY_PASSWORD", "IWOPAY_PASSWORD");
+}
+
+function getOperatorKey(operator: IwopayOperator): string {
+  return operator === "om"
+    ? readEnv("IWOMIPAY_OM_API_KEY", "IWOPAY_KEY_OM")
+    : readEnv("IWOMIPAY_MOMO_API_KEY", "IWOPAY_KEY_MOMO");
+}
+
+function getOperatorSecret(operator: IwopayOperator): string {
+  return operator === "om"
+    ? readEnv("IWOMIPAY_OM_API_SECRET", "IWOPAY_SECRET_OM")
+    : readEnv("IWOMIPAY_MOMO_API_SECRET", "IWOPAY_SECRET_MOMO");
+}
+
 export function isIwopayConfigured(operator: IwopayOperator): boolean {
-  const user = process.env.IWOMIPAY_USERNAME;
-  const pass = process.env.IWOMIPAY_PASSWORD;
-  const key =
-    operator === "om"
-      ? process.env.IWOMIPAY_OM_API_KEY
-      : process.env.IWOMIPAY_MOMO_API_KEY;
-  const secret =
-    operator === "om"
-      ? process.env.IWOMIPAY_OM_API_SECRET
-      : process.env.IWOMIPAY_MOMO_API_SECRET;
-  return Boolean(user && pass && key && secret);
+  return Boolean(
+    getUsername() && getPassword() && getOperatorKey(operator) && getOperatorSecret(operator),
+  );
 }
 
 function getBaseUrl(): string {
-  return (process.env.IWOMIPAY_BASE_URL ?? DEFAULT_IWOMIPAY_URL).replace(/\/$/, "");
+  return (
+    readEnv("IWOMIPAY_BASE_URL", "IWOPAY_BASE_URL") || DEFAULT_IWOMIPAY_URL
+  ).replace(/\/$/, "");
 }
 
 function getAccountKey(operator: IwopayOperator): string {
-  const key =
-    operator === "om"
-      ? process.env.IWOMIPAY_OM_API_KEY ?? ""
-      : process.env.IWOMIPAY_MOMO_API_KEY ?? "";
-  const secret =
-    operator === "om"
-      ? process.env.IWOMIPAY_OM_API_SECRET ?? ""
-      : process.env.IWOMIPAY_MOMO_API_SECRET ?? "";
+  const key = getOperatorKey(operator);
+  const secret = getOperatorSecret(operator);
   if (!key || !secret) {
     throw new Error(`Clés IWOPAY manquantes pour ${operator.toUpperCase()}`);
   }
@@ -58,10 +74,10 @@ export async function getIwopayAccessToken(): Promise<string> {
   if (tokenCache && tokenCache.expiresAt > Date.now()) {
     return tokenCache.token;
   }
-  const username = process.env.IWOMIPAY_USERNAME ?? "";
-  const password = process.env.IWOMIPAY_PASSWORD ?? "";
+  const username = getUsername();
+  const password = getPassword();
   if (!username || !password) {
-    throw new Error("Identifiants IWOMIPAY_USERNAME / IWOMIPAY_PASSWORD manquants");
+    throw new Error("Identifiants IWOPAY_USERNAME / IWOPAY_PASSWORD manquants");
   }
 
   const baseUrl = getBaseUrl();
@@ -95,10 +111,13 @@ export async function initiateIwopayPayment(
   const token = await getIwopayAccessToken();
   const accountKey = getAccountKey(input.operator);
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://resto.chreolempire.com";
-  const cbToken = process.env.IWOPAY_CALLBACK_TOKEN ?? "";
-  const callbackUrl = cbToken
-    ? `${siteUrl}/api/payments/iwopay/callback?token=${encodeURIComponent(cbToken)}`
-    : `${siteUrl}/api/payments/iwopay/callback`;
+  const cbToken = readEnv("IWOPAY_CALLBACK_TOKEN", "IWOMIPAY_CALLBACK_TOKEN");
+  const explicitCallback = readEnv("IWOPAY_CALLBACK_URL", "IWOMIPAY_CALLBACK_URL");
+  const callbackUrl =
+    explicitCallback ||
+    (cbToken
+      ? `${siteUrl}/api/payments/iwopay/callback?token=${encodeURIComponent(cbToken)}`
+      : `${siteUrl}/api/payments/iwopay/callback`);
 
   const digits = input.phone9Digits.replace(/\D/g, "").slice(-9);
   const endpointBody = {

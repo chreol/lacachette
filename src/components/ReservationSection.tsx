@@ -177,6 +177,17 @@ export default function ReservationSection({ events = fallbackEvents }: { events
       setError("Veuillez accepter la charte de réservation et d'acompte pour continuer.");
       return;
     }
+    if (
+      (depositPaymentMethod === 'Orange Money' || depositPaymentMethod === 'MTN Mobile Money') &&
+      !depositProofUrl
+    ) {
+      setError(`Veuillez joindre la preuve de paiement (capture) pour l'acompte par ${depositPaymentMethod}.`);
+      return;
+    }
+    if (depositPaymentMethod === 'IWOPAY' && !iwopayOrderNumber.trim()) {
+      setError("Veuillez d'abord initier et confirmer le paiement de l'acompte via le pop-up IWOPAY.");
+      return;
+    }
     setIsSubmitting(true);
 
     try {

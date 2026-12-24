@@ -135,23 +135,29 @@ export default function ReservationPolicyCard({
         </select>
 
         {isManualDeposit && (
-          <div className="rounded-xl bg-[#1a1614] border border-[#C59A4A]/35 p-2.5 space-y-2 text-[11px]">
-            <p className="text-[#E8D8B8]/80">
-              {depositPaymentMethod === "MTN Mobile Money" ? (
-                <>
-                  Composez <strong className="text-[#C59A4A]">*126*4*25262507*{deposit}#</strong>{" "}
-                  (Marchand : CHREOL EMPIRE SARL).
-                </>
-              ) : (
-                <>
-                  Composez <strong className="text-[#C59A4A]">#150*47#</strong> code{" "}
-                  <strong className="text-[#C59A4A]">1052061</strong> — {deposit.toLocaleString("fr-FR")} FCFA.
-                </>
-              )}
+          <div className="rounded-xl bg-[#1a1614] border border-[#C59A4A]/50 p-3 space-y-2.5 text-[11px]">
+            <div className="rounded-lg bg-[#0F0D0A] border border-[#C59A4A]/35 px-3 py-2 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-[#E8D8B8]/55">
+                {depositPaymentMethod === "MTN Mobile Money"
+                  ? "Code Marchand MTN MoMo Pay"
+                  : "Code Marchand Orange Money"}
+              </p>
+              <p className="text-base font-bold text-[#C59A4A] font-mono tracking-wider mt-0.5">
+                {depositPaymentMethod === "MTN Mobile Money"
+                  ? `*126*4*25262507*${deposit}#`
+                  : "#150*47# · Code : 1052061"}
+              </p>
+              <p className="text-[10px] text-[#E8D8B8]/70 mt-0.5">
+                Marchand : <strong>CHREOL EMPIRE SARL</strong> · Montant :{" "}
+                <strong className="text-[#C59A4A]">{deposit.toLocaleString("fr-FR")} FCFA</strong>
+              </p>
+            </div>
+            <p className="text-amber-300 text-[10.5px]">
+              ⚠️ <strong>Obligatoire :</strong> joignez la capture d&apos;écran de paiement pour valider votre réservation.
             </p>
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59A4A]/20 border border-[#C59A4A]/40 text-[#C59A4A] font-semibold cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#C59A4A]/20 border border-[#C59A4A]/45 text-[#C59A4A] font-semibold cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              {depositProofUrl ? "Capture jointe ✓" : "Joindre la capture (opt.)"}
+              {depositProofUrl ? "Preuve de paiement jointe ✓" : "Joindre la preuve de paiement *"}
               <input
                 type="file"
                 accept="image/*"

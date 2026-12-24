@@ -50,6 +50,25 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const pm = data.depositPaymentMethod ?? "À régler sur confirmation";
+  if ((pm === "Orange Money" || pm === "MTN Mobile Money") && !data.depositProofUrl) {
+    return NextResponse.json(
+      {
+        error: `La preuve de paiement (capture d'écran) est obligatoire pour l'acompte par ${pm}.`,
+      },
+      { status: 400 },
+    );
+  }
+  if (pm === "IWOPAY" && !data.iwopayOrderNumber?.trim()) {
+    return NextResponse.json(
+      {
+        error:
+          "Veuillez d'abord initier et confirmer le paiement de l'acompte via le pop-up IWOPAY avant de soumettre la réservation.",
+      },
+      { status: 400 },
+    );
+  }
+
   const depositAmountFcfa = getSpaceDeposit(data.space);
   const endTime = computeEndTime(data.time);
   const conditionsAcceptedAt = new Date().toISOString();
