@@ -1,16 +1,27 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, verifyPassword } from "@/lib/auth";
 import { escapeHtml, sendEmail } from "@/lib/email";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { OtpChannel } from "@/lib/crm-types";
 
 function generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`auth_login:${ip}`, 15, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `Trop de tentatives de connexion. Réessayez dans ${rl.retryAfterSeconds}s.` },
+      { status: 429 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();

@@ -3,6 +3,7 @@ import { jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { z } from "zod";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   checkIwopayStatus,
   initiateIwopayPayment,
@@ -39,6 +40,15 @@ const initiateSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`iwopay_init:${ip}`, 10, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `Trop de requêtes IWOPAY. Réessayez dans ${rl.retryAfterSeconds}s.` },
+      { status: 429 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -118,10 +128,20 @@ export async function GET(request: NextRequest) {
     if (res.paid) {
       const crm = await getCrmData();
       const order = crm.loyaltyOrders.find((o) => o.iwopayOrderNumber === externalId);
-      if (order && order.status !== "payée") {
+      // Idempotence stricte : ne créditer qu'une seule fois
+      if (order && !order.pointsCreditedAt) {
         const now = new Date().toISOString();
         const nextOrders = crm.loyaltyOrders.map((o) =>
-          o.id === order.id ? { ...o, status: "payée" as const, paidAt: now } : o,
+          o.id === order.id
+            ? {
+                ...o,
+                status: "payée" as const,
+                paidAt: o.paidAt ?? now,
+                verifiedBy: o.verifiedBy ?? "IWOPAY",
+                verifiedAt: o.verifiedAt ?? now,
+                pointsCreditedAt: now,
+              }
+            : o,
         );
         const nextCustomers = crm.customers.map((c) => {
           if (c.id !== order.customerId) return c;

@@ -1040,6 +1040,27 @@ export async function POST(request: NextRequest) {
     });
   }
 
+  if (action === "rotate_qr_token") {
+    const customerId = await getCustomerIdFromCookie();
+    if (!customerId) {
+      return NextResponse.json({ error: "Connexion requise" }, { status: 401 });
+    }
+    const customer = crm.customers.find((c) => c.id === customerId);
+    if (!customer) {
+      return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
+    }
+    const newToken = `LC-VIP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const updatedCustomers = crm.customers.map((c) =>
+      c.id === customer.id ? { ...c, qrCodeToken: newToken } : c,
+    );
+    const updated = await saveCrmData({ ...crm, customers: updatedCustomers });
+    const fresh = updated.customers.find((c) => c.id === customer.id)!;
+    return NextResponse.json({
+      customer: sanitizeCustomer(fresh),
+      message: "Votre QR Code VIP a été révoqué et régénéré en toute sécurité.",
+    });
+  }
+
   if (action === "update_profile") {
     const customerId = await getCustomerIdFromCookie();
     if (!customerId) {

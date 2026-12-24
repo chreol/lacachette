@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
 
 export async function POST(request: NextRequest) {
-  const expectedToken = process.env.IWOPAY_CALLBACK_TOKEN ?? "";
+  const expectedToken =
+    process.env.IWOPAY_CALLBACK_TOKEN?.trim() || process.env.IWOMIPAY_CALLBACK_TOKEN?.trim() || "";
   const token = request.nextUrl.searchParams.get("token") ?? "";
   if (expectedToken && token !== expectedToken) {
     return NextResponse.json({ error: "Token invalide" }, { status: 403 });
@@ -26,10 +27,20 @@ export async function POST(request: NextRequest) {
   if (isPaid) {
     const crm = await getCrmData();
     const order = crm.loyaltyOrders.find((o) => o.iwopayOrderNumber === externalId);
-    if (order && order.status !== "payée") {
+    // Idempotence stricte : ne créditer les points qu'une seule fois
+    if (order && !order.pointsCreditedAt) {
       const now = new Date().toISOString();
       const nextOrders = crm.loyaltyOrders.map((o) =>
-        o.id === order.id ? { ...o, status: "payée" as const, paidAt: now } : o,
+        o.id === order.id
+          ? {
+              ...o,
+              status: "payée" as const,
+              paidAt: o.paidAt ?? now,
+              verifiedBy: o.verifiedBy ?? "IWOPAY",
+              verifiedAt: o.verifiedAt ?? now,
+              pointsCreditedAt: now,
+            }
+          : o,
       );
       const nextCustomers = crm.customers.map((c) => {
         if (c.id !== order.customerId) return c;

@@ -36,6 +36,7 @@ import PasswordInput from "@/components/ui/PasswordInput";
 import ReservationPolicyCard from "@/components/ReservationPolicyCard";
 import ErrorModal from "@/components/ui/ErrorModal";
 import InactivityAutoRefresh from "@/components/InactivityAutoRefresh";
+import VipNextRewardBar from "@/components/loyalty/VipNextRewardBar";
 import {
   formatMemberNumber,
   type CustomerReward,
@@ -1156,6 +1157,9 @@ export default function CustomerLoyaltyPortal({
         </div>
       </div>
 
+      {/* Barre de progression vers le prochain avantage VIP */}
+      {tiers.length > 0 && <VipNextRewardBar points={customer.points} tiers={tiers} />}
+
       {/* Messages juste après la carte */}
       {notice && (
         <div className="bg-emerald-950/50 border border-emerald-700/50 text-emerald-300 rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2">
@@ -1612,6 +1616,34 @@ export default function CustomerLoyaltyPortal({
             >
               {profSaving ? "Enregistrement…" : "Enregistrer mon profil"}
             </button>
+            <div className="pt-2 border-t border-[#4A2C20]/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#E8D8B8]/60">
+              <span>QR Code compromis ? Révoquez-le en 1 clic :</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!confirm("Révoquer l'ancien QR Code VIP et en générer un nouveau ?")) return;
+                  const res = await fetch("/api/loyalty", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "rotate_qr_token" }),
+                  });
+                  const json = (await res.json().catch(() => ({}))) as {
+                    customer?: PublicCustomer;
+                    message?: string;
+                    error?: string;
+                  };
+                  if (!res.ok) {
+                    setError(json.error ?? "Impossible de régénérer le QR Code.");
+                    return;
+                  }
+                  if (json.customer) setCustomer(json.customer);
+                  setNotice(json.message ?? "Nouveau QR Code VIP généré !");
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F0D0A] border border-[#C59A4A]/40 text-[#C59A4A] hover:bg-[#C59A4A] hover:text-[#171310] font-semibold transition-colors"
+              >
+                <QrCode className="w-3.5 h-3.5" /> Régénérer mon QR
+              </button>
+            </div>
           </form>
         </div>
       )}
