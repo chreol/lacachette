@@ -6,6 +6,7 @@ import { escapeHtml, sendEmail } from "@/lib/email";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { notifyLoginAudit } from "@/lib/login-audit";
 import type { OtpChannel } from "@/lib/crm-types";
 
 function generateOtp(): string {
@@ -14,10 +15,10 @@ function generateOtp(): string {
 
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request.headers);
-  const rl = checkRateLimit(`auth_login:${ip}`, 15, 10 * 60 * 1000);
-  if (!rl.allowed) {
+  const ipRl = checkRateLimit(`auth_login_ip:${ip}`, 8, 15 * 60 * 1000);
+  if (!ipRl.allowed) {
     return NextResponse.json(
-      { error: `Trop de tentatives de connexion. Réessayez dans ${rl.retryAfterSeconds}s.` },
+      { error: `Trop de tentatives de connexion depuis cette IP. Réessayez dans ${Math.ceil(ipRl.retryAfterSeconds / 60)} min.` },
       { status: 429 },
     );
   }
@@ -37,12 +38,34 @@ export async function POST(request: NextRequest) {
   const requestedChatId =
     typeof raw.telegramChatId === "string" ? raw.telegramChatId.trim() : undefined;
 
-  if (!email || !password) {
+  if (!email || !password || email.length > 150 || password.length > 200) {
     return NextResponse.json({ error: "Email et mot de passe requis" }, { status: 400 });
+  }
+
+  // Blocage anti-bruteforce ciblé par compte (même si l'attaquant change d'IP)
+  const accountRl = checkRateLimit(`auth_login_email:${email}`, 5, 15 * 60 * 1000);
+  if (!accountRl.allowed) {
+    await sendTelegramMessage(
+      `🚨 <b>Alerte sécurité — Brute-force détecté</b>\n` +
+        `Compte ciblé : <code>${escapeTelegramHtml(email)}</code>\n` +
+        `IP : <code>${escapeTelegramHtml(ip)}</code>\n` +
+        `Blocage temporaire : 15 minutes.`,
+      "HTML",
+    ).catch(() => {});
+    return NextResponse.json(
+      { error: "Compte temporairement bloqué suite à trop de tentatives. Réessayez dans 15 minutes." },
+      { status: 429 },
+    );
   }
 
   const user = await prisma.staffUser.findUnique({ where: { email } });
   if (!user || !(await verifyPassword(password, user.passwordHash))) {
+    await notifyLoginAudit({
+      event: "login_failed",
+      headers: request.headers,
+      email,
+      reason: !user ? "Compte inexistant" : "Mot de passe incorrect",
+    });
     return NextResponse.json({ error: "Identifiants incorrects" }, { status: 401 });
   }
 
@@ -112,6 +135,15 @@ export async function POST(request: NextRequest) {
       sendTelegramMessage(telegramText, "HTML"),
     ]);
 
+    await notifyLoginAudit({
+      event: "login_otp_sent",
+      headers: request.headers,
+      email: user.email,
+      name: user.name,
+      role: "ADMIN",
+      channel: "email + telegram",
+    });
+
     return NextResponse.json({
       step: "otp",
       email: user.email,
@@ -134,6 +166,15 @@ export async function POST(request: NextRequest) {
       console.error("[auth/login] telegram staff échoué", err),
     );
   }
+
+  await notifyLoginAudit({
+    event: "login_otp_sent",
+    headers: request.headers,
+    email: user.email,
+    name: user.name,
+    role: "STAFF",
+    channel,
+  });
 
   return NextResponse.json({
     step: "otp",
