@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession } from "@/lib/session";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  checkHoneypot,
+  isBlockedEmailDomain,
+  isFakePhoneNumber,
+  isSuspiciousBotText,
+} from "@/lib/anti-bot";
 import type { StaffMessage } from "@/lib/crm-types";
 
 const createStaffMessageSchema = z.object({
@@ -57,6 +64,15 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`staff_msg:${ip}`, 5, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Trop de messages envoyés. Réessayez dans quelques minutes." },
+      { status: 429 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -64,10 +80,28 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Corps invalide" }, { status: 400 });
   }
 
+  // Honeypot invisible : rejet silencieux des bots
+  if (checkHoneypot(body)) {
+    return NextResponse.json({ ok: true }, { status: 200 });
+  }
+
   const parsed = createStaffMessageSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+      { status: 400 },
+    );
+  }
+
+  const contact = parsed.data.authorContact;
+  if (
+    isSuspiciousBotText(parsed.data.authorName) ||
+    isSuspiciousBotText(parsed.data.text) ||
+    (contact.includes("@") && isBlockedEmailDomain(contact)) ||
+    (!contact.includes("@") && contact.replace(/\D/g, "").length >= 7 && isFakePhoneNumber(contact))
+  ) {
+    return NextResponse.json(
+      { error: "Coordonnées ou message non autorisés." },
       { status: 400 },
     );
   }

@@ -12,6 +12,13 @@ import { computeEndTime, getSpaceDeposit } from "@/lib/reservation-policy";
 import { escapeHtml, sendEmail } from "@/lib/email";
 import { vipRegistrationEmail } from "@/lib/email-templates";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  checkHoneypot,
+  isBlockedEmailDomain,
+  isFakePhoneNumber,
+  isSuspiciousBotText,
+} from "@/lib/anti-bot";
 import {
   LOYALTY_TIERS,
   formatMemberNumber,
@@ -313,10 +320,31 @@ export async function POST(request: NextRequest) {
   const crm = await getCrmData();
 
   if (action === "register") {
+    const ip = getClientIp(request.headers);
+    const rl = checkRateLimit(`loyalty_reg:${ip}`, 5, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Trop de tentatives d'inscription. Réessayez dans 15 minutes." },
+        { status: 429 },
+      );
+    }
+    if (checkHoneypot(body)) {
+      return NextResponse.json({ ok: true }, { status: 200 });
+    }
     const parsed = registerSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+    if (
+      isBlockedEmailDomain(parsed.data.email) ||
+      isFakePhoneNumber(parsed.data.phone) ||
+      isSuspiciousBotText(parsed.data.name)
+    ) {
+      return NextResponse.json(
+        { error: "Veuillez renseigner un vrai nom, email et numéro de téléphone valide." },
         { status: 400 },
       );
     }

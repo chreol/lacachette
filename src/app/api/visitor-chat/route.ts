@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { checkHoneypot, isSuspiciousBotText } from "@/lib/anti-bot";
 import type { Review, VisitorChatMessage } from "@/lib/crm-types";
 
 const createVisitorMessageSchema = z.object({
@@ -34,11 +36,24 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`visitor_chat:${ip}`, 5, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Trop de messages envoyés. Réessayez dans quelques minutes." },
+      { status: 429 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: "Corps invalide" }, { status: 400 });
+  }
+
+  if (checkHoneypot(body)) {
+    return NextResponse.json({ ok: true }, { status: 200 });
   }
 
   const parsed = createVisitorMessageSchema.safeParse(body);
@@ -47,6 +62,10 @@ export async function POST(request: NextRequest) {
       { error: parsed.error.issues[0]?.message ?? "Données invalides" },
       { status: 400 },
     );
+  }
+
+  if (isSuspiciousBotText(parsed.data.author) || isSuspiciousBotText(parsed.data.comment)) {
+    return NextResponse.json({ error: "Contenu non autorisé." }, { status: 400 });
   }
 
   try {
