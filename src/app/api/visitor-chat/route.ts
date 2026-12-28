@@ -21,15 +21,18 @@ const createVisitorMessageSchema = z.object({
 export async function GET() {
   try {
     const data = await getCrmData();
+    // Masquer automatiquement tout élément bloqué ou banni côté public
     return NextResponse.json({
       messages: data.visitorChatMessages,
-      reviews: data.reviews,
-      workers: data.workers.map((w) => ({
-        id: w.id,
-        name: w.name,
-        role: w.role,
-        teamId: w.teamId,
-      })),
+      reviews: data.reviews.filter((r) => !r.blocked && !r.banned),
+      workers: data.workers
+        .filter((w) => !w.blocked && !w.banned)
+        .map((w) => ({
+          id: w.id,
+          name: w.name,
+          role: w.role,
+          teamId: w.teamId,
+        })),
       teams: data.teams,
     });
   } catch {

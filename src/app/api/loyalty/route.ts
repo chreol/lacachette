@@ -256,6 +256,14 @@ export async function GET(request: NextRequest) {
     if (!found) {
       return NextResponse.json({ customer: null, orders: [], tiers: LOYALTY_TIERS });
     }
+    if (found.banned) {
+      const bannedRes = NextResponse.json(
+        { error: "Votre compte a été banni par l'administration.", customer: null, orders: [], tiers: LOYALTY_TIERS },
+        { status: 403 },
+      );
+      bannedRes.cookies.delete(CUSTOMER_COOKIE);
+      return bannedRes;
+    }
     const orders = data.loyaltyOrders.filter((o) => o.customerId === found.id);
     // Historique des réservations du client (par email ou téléphone)
     const phoneDigits = found.phone.replace(/\D/g, "").slice(-9);
@@ -484,6 +492,12 @@ export async function POST(request: NextRequest) {
     if (!found || !(await verifyPassword(parsed.data.password, found.passwordHash))) {
       return NextResponse.json({ error: "Email ou mot de passe incorrect" }, { status: 401 });
     }
+    if (found.banned) {
+      return NextResponse.json(
+        { error: "Ce compte a été banni. Contactez l'administration." },
+        { status: 403 },
+      );
+    }
     const token = await signCustomerToken(found.id);
     const orders = crm.loyaltyOrders.filter((o) => o.customerId === found.id);
     const res = NextResponse.json({
@@ -511,6 +525,12 @@ export async function POST(request: NextRequest) {
 
     const customer = crm.customers.find((c) => c.id === customerId);
     if (!customer) return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
+    if (customer.banned || customer.blocked || customer.locked) {
+      return NextResponse.json(
+        { error: "Action impossible : votre compte est actuellement restreint (bloqué, verrouillé ou banni)." },
+        { status: 403 },
+      );
+    }
     if (customer.points < tier.pointsRequired) {
       return NextResponse.json({ error: "Points insuffisants pour ce palier" }, { status: 400 });
     }
@@ -551,6 +571,12 @@ export async function POST(request: NextRequest) {
 
     const customer = crm.customers.find((c) => c.id === customerId);
     if (!customer) return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
+    if (customer.banned || customer.blocked || customer.locked) {
+      return NextResponse.json(
+        { error: "Commande impossible : votre compte est actuellement restreint (bloqué, verrouillé ou banni)." },
+        { status: 403 },
+      );
+    }
 
     const itemsPoints =
       Array.isArray(parsed.data.items) && parsed.data.items.length > 0
@@ -657,6 +683,12 @@ export async function POST(request: NextRequest) {
 
     const order = crm.loyaltyOrders.find((o) => o.id === parsed.data.orderId);
     if (!order) return NextResponse.json({ error: "Commande introuvable" }, { status: 404 });
+    if (order.locked || order.blocked || order.banned) {
+      return NextResponse.json(
+        { error: "Cette commande est verrouillée ou bloquée : déverrouillez-la avant de changer son statut." },
+        { status: 403 },
+      );
+    }
 
     const nextStatus: OrderStatus = parsed.data.status;
     const now = new Date().toISOString();
@@ -711,6 +743,12 @@ export async function POST(request: NextRequest) {
 
     const order = crm.loyaltyOrders.find((o) => o.id === parsed.data.orderId);
     if (!order) return NextResponse.json({ error: "Commande introuvable" }, { status: 404 });
+    if (order.locked || order.blocked || order.banned) {
+      return NextResponse.json(
+        { error: "Cette commande est verrouillée ou bloquée : déverrouillez-la avant de changer son statut." },
+        { status: 403 },
+      );
+    }
     if (!staffSession && order.customerId !== customerId) {
       return NextResponse.json({ error: "Accès refusé" }, { status: 403 });
     }
@@ -743,6 +781,12 @@ export async function POST(request: NextRequest) {
 
     const order = crm.loyaltyOrders.find((o) => o.id === parsed.data.orderId);
     if (!order) return NextResponse.json({ error: "Commande introuvable" }, { status: 404 });
+    if (order.locked || order.blocked || order.banned) {
+      return NextResponse.json(
+        { error: "Cette commande est verrouillée ou bloquée : déverrouillez-la avant de changer son statut." },
+        { status: 403 },
+      );
+    }
     if (order.status === "payée" || order.pointsCreditedAt) {
       return NextResponse.json(
         { error: "Double check : cette commande est déjà payée et ses points ont déjà été crédités." },
@@ -893,6 +937,12 @@ export async function POST(request: NextRequest) {
     if (!order) {
       return NextResponse.json({ error: "Commande introuvable." }, { status: 404 });
     }
+    if (order.locked || order.blocked || order.banned) {
+      return NextResponse.json(
+        { error: "Impossible de rattacher une carte QR : cette commande est verrouillée ou bloquée." },
+        { status: 403 },
+      );
+    }
     if (order.status === "annulée") {
       return NextResponse.json(
         { error: "Impossible de rattacher une carte de fidélité à une commande annulée." },
@@ -994,6 +1044,12 @@ export async function POST(request: NextRequest) {
     }
     const emailLower = parsed.data.email.toLowerCase();
     const customer = crm.customers.find((c) => c.email.toLowerCase() === emailLower);
+    if (customer?.banned) {
+      return NextResponse.json(
+        { error: "Ce compte a été banni. Réinitialisation impossible." },
+        { status: 403 },
+      );
+    }
     if (!customer) {
       return NextResponse.json({
         ok: true,
@@ -1082,6 +1138,12 @@ export async function POST(request: NextRequest) {
     if (!customer) {
       return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
     }
+    if (customer.banned || customer.locked) {
+      return NextResponse.json(
+        { error: "Impossible de régénérer votre QR Code : ce compte est verrouillé ou banni." },
+        { status: 403 },
+      );
+    }
     const newToken = `LC-VIP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const updatedCustomers = crm.customers.map((c) =>
       c.id === customer.id ? { ...c, qrCodeToken: newToken } : c,
@@ -1116,6 +1178,12 @@ export async function POST(request: NextRequest) {
     const customer = crm.customers.find((c) => c.id === customerId);
     if (!customer) {
       return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
+    }
+    if (customer.banned || customer.locked) {
+      return NextResponse.json(
+        { error: "Modification impossible : votre compte est verrouillé ou banni." },
+        { status: 403 },
+      );
     }
 
     let nextEmail = customer.email;

@@ -26,16 +26,21 @@ const patchMessageSchema = z.object({
 
 export async function GET() {
   try {
-    const data = await getCrmData();
+    const [data, session] = await Promise.all([getCrmData(), getSession()]);
+    const visibleMessages = session
+      ? data.chatMessages
+      : data.chatMessages.filter((m) => !m.blocked && !m.banned);
     return NextResponse.json({
-      chatMessages: data.chatMessages,
-      workers: data.workers.map((w) => ({
-        id: w.id,
-        name: w.name,
-        role: w.role,
-        teamId: w.teamId,
-        status: w.status,
-      })),
+      chatMessages: visibleMessages,
+      workers: data.workers
+        .filter((w) => session || (!w.blocked && !w.banned))
+        .map((w) => ({
+          id: w.id,
+          name: w.name,
+          role: w.role,
+          teamId: w.teamId,
+          status: w.status,
+        })),
       teams: data.teams,
     });
   } catch {

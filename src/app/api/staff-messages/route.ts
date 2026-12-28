@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const workerId = request.nextUrl.searchParams.get("workerId");
 
     const publicWorkers = data.workers
-      .filter((w) => !w.archived)
+      .filter((w) => !w.archived && (Boolean(session) || (!w.blocked && !w.banned)))
       .map((w) => ({
         id: w.id,
         name: w.name,
@@ -49,7 +49,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       workers: publicWorkers,
       teams: data.teams,
-      reviews: data.reviews,
+      reviews: session
+        ? data.reviews
+        : data.reviews.filter((r) => !r.blocked && !r.banned),
       // Les messages privés aux membres sont visibles aux sessions staff/admin authentifiées
       staffMessages: session
         ? workerId
