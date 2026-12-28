@@ -20,9 +20,14 @@ import {
   Link2,
   X,
   KeyRound,
-  Eye,
 } from "lucide-react";
 import QrScannerModal from "@/components/admin/QrScannerModal";
+import {
+  AdminActionMenu,
+  BulkSelectionBar,
+  ModerationBadges,
+  buildModerationActions,
+} from "@/components/admin/AdminActionMenu";
 import {
   formatMemberNumber,
   type CustomerReward,
@@ -55,6 +60,9 @@ interface PublicCustomerSummary {
   referralPointsEarned?: number;
   referredByCode?: string;
   createdAt?: string;
+  blocked?: boolean;
+  locked?: boolean;
+  banned?: boolean;
 }
 
 export default function OrdersAdmin() {
@@ -65,6 +73,9 @@ export default function OrdersAdmin() {
   const [replyByOrder, setReplyByOrder] = useState<Record<string, string>>({});
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [detailOrder, setDetailOrder] = useState<LoyaltyOrder | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [modBusy, setModBusy] = useState(false);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Formulaire nouvelle commande manuelle par QR
@@ -102,6 +113,48 @@ export default function OrdersAdmin() {
     setToast({ text, type });
     setTimeout(() => setToast(null), 5500);
   }, []);
+
+  const moderateItems = async (
+    target: "customers" | "orders",
+    ids: string[],
+    op:
+      | "block"
+      | "unblock"
+      | "lock"
+      | "unlock"
+      | "ban"
+      | "unban"
+      | "restore"
+      | "delete"
+      | "edit",
+    patch?: { name?: string; phone?: string; email?: string; itemsSummary?: string },
+  ) => {
+    if (ids.length === 0) return;
+    setModBusy(true);
+    try {
+      const res = await fetch("/api/loyalty", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admin_bulk_moderate", target, ids, op, patch }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        orders?: LoyaltyOrder[];
+        customers?: PublicCustomerSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(json.error ?? "Action refusée (droits Admin requis).", "err");
+        return;
+      }
+      if (json.orders) setOrders(json.orders);
+      if (json.customers) setCustomers(json.customers);
+      if (target === "orders") setSelectedOrderIds([]);
+      if (target === "customers") setSelectedCustomerIds([]);
+      showToast(`Action « ${op} » appliquée (${ids.length}).`, "ok");
+    } finally {
+      setModBusy(false);
+    }
+  };
 
   const loadOrders = useCallback(async () => {
     try {
@@ -441,7 +494,21 @@ export default function OrdersAdmin() {
 
         {/* Liste complète des clients inscrits (Admin & Staff) */}
         {showCustomersList && (
-          <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3 space-y-2 max-h-72 overflow-y-auto">
+          <div className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3 space-y-2 max-h-96 overflow-y-auto">
+            <BulkSelectionBar
+              count={selectedCustomerIds.length}
+              label="client(s)"
+              busy={modBusy}
+              onClear={() => setSelectedCustomerIds([])}
+              onBlock={() => void moderateItems("customers", selectedCustomerIds, "block")}
+              onLock={() => void moderateItems("customers", selectedCustomerIds, "lock")}
+              onBan={() => void moderateItems("customers", selectedCustomerIds, "ban")}
+              onRestore={() => void moderateItems("customers", selectedCustomerIds, "restore")}
+              onDelete={() => {
+                if (!confirm(`Supprimer ${selectedCustomerIds.length} client(s) sélectionné(s) ?`)) return;
+                void moderateItems("customers", selectedCustomerIds, "delete");
+              }}
+            />
             {customers.length === 0 ? (
               <p className="text-xs text-[#E8D8B8]/45 text-center py-4">
                 Aucun client inscrit pour le moment.
@@ -450,18 +517,36 @@ export default function OrdersAdmin() {
               customers
                 .slice()
                 .sort((a, b) => (a.memberNumber ?? 0) - (b.memberNumber ?? 0))
-                .map((c, idx) => (
+                .map((c, idx) => {
+                  const isChecked = selectedCustomerIds.includes(c.id);
+                  return (
                   <div
                     key={c.id}
-                    className="flex flex-wrap items-center justify-between gap-2 bg-[#1a1614] border border-[#4A2C20]/50 rounded-xl px-3 py-2 text-xs"
+                    className={`flex flex-wrap items-center justify-between gap-2 bg-[#1a1614] border rounded-xl px-3 py-2 text-xs ${
+                      isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/50"
+                    }`}
                   >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() =>
+                        setSelectedCustomerIds((prev) =>
+                          prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id],
+                        )
+                      }
+                      aria-label={`Sélectionner ${c.name}`}
+                      className="accent-[#C59A4A] shrink-0 cursor-pointer"
+                    />
                     <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-[#E8D8B8] truncate">
-                        <span className="text-[#C59A4A] font-mono mr-1.5">
-                          {formatMemberNumber(c.memberNumber, idx + 1)}
-                        </span>
-                        {c.name}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-semibold text-[#E8D8B8] truncate">
+                          <span className="text-[#C59A4A] font-mono mr-1.5">
+                            {formatMemberNumber(c.memberNumber, idx + 1)}
+                          </span>
+                          {c.name}
+                        </p>
+                        <ModerationBadges flags={c} />
+                      </div>
                       <p className="text-[11px] text-[#E8D8B8]/60 truncate">
                         {c.phone} · {c.email} ·{" "}
                         <span className="font-mono text-[#C59A4A]/80">{c.qrCodeToken}</span>
@@ -493,9 +578,36 @@ export default function OrdersAdmin() {
                       >
                         Fiche
                       </button>
+                      <AdminActionMenu
+                        actions={buildModerationActions({
+                          flags: c,
+                          onView: () => void performLookup(c.qrCodeToken),
+                          onEdit: () => {
+                            const nextName = prompt("Modifier le nom du client :", c.name);
+                            if (nextName === null) return;
+                            const nextPhone = prompt("Modifier le téléphone :", c.phone);
+                            if (nextPhone === null) return;
+                            void moderateItems("customers", [c.id], "edit", {
+                              name: nextName.trim() || c.name,
+                              phone: nextPhone.trim() || c.phone,
+                            });
+                          },
+                          onDelete: () => {
+                            if (!confirm(`Supprimer le client ${c.name} ?`)) return;
+                            void moderateItems("customers", [c.id], "delete");
+                          },
+                          onToggleBlock: () =>
+                            void moderateItems("customers", [c.id], c.blocked ? "unblock" : "block"),
+                          onToggleLock: () =>
+                            void moderateItems("customers", [c.id], c.locked ? "unlock" : "lock"),
+                          onToggleBan: () =>
+                            void moderateItems("customers", [c.id], c.banned ? "unban" : "ban"),
+                        })}
+                      />
                     </div>
                   </div>
-                ))
+                  );
+                })
             )}
           </div>
         )}
@@ -781,6 +893,21 @@ export default function OrdersAdmin() {
         </button>
       </div>
 
+      <BulkSelectionBar
+        count={selectedOrderIds.length}
+        label="commande(s)"
+        busy={modBusy}
+        onClear={() => setSelectedOrderIds([])}
+        onBlock={() => void moderateItems("orders", selectedOrderIds, "block")}
+        onLock={() => void moderateItems("orders", selectedOrderIds, "lock")}
+        onBan={() => void moderateItems("orders", selectedOrderIds, "ban")}
+        onRestore={() => void moderateItems("orders", selectedOrderIds, "restore")}
+        onDelete={() => {
+          if (!confirm(`Supprimer ${selectedOrderIds.length} commande(s) sélectionnée(s) ?`)) return;
+          void moderateItems("orders", selectedOrderIds, "delete");
+        }}
+      />
+
       {filtered.length === 0 ? (
         <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-10 text-center text-sm text-[#E8D8B8]/45">
           Aucune commande dans cette catégorie.
@@ -791,52 +918,85 @@ export default function OrdersAdmin() {
             const alreadyLinked = Boolean(o.pointsCreditedAt || o.attachedManually);
             const ageHours = (nowMs - Date.parse(o.paidAt ?? o.createdAt)) / (1000 * 60 * 60);
             const expired = !Number.isNaN(ageHours) && ageHours > 48;
+            const isChecked = selectedOrderIds.includes(o.id);
 
             return (
               <div
                 key={o.id}
-                className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-5 space-y-4"
+                className={`bg-[#1a1614] border rounded-2xl p-5 space-y-4 ${
+                  isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/60"
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ShoppingBag className="w-4 h-4 text-[#C59A4A]" />
-                      <h3 className="text-base font-bold text-[#E8D8B8]">
-                        {o.customerFirstName || o.customerLastName
-                          ? `${o.customerFirstName ?? ""} ${o.customerLastName ?? ""}`.trim()
-                          : o.customerName}
-                      </h3>
-                      <span className="text-xs text-[#C59A4A] font-semibold">
-                        {o.amountFcfa.toLocaleString("fr-FR")} FCFA (+{o.pointsEarned} pts)
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#E8D8B8]/65">
-                      {o.customerPhone && (
-                        <span className="inline-flex items-center gap-1">
-                          <Phone className="w-3 h-3 text-[#C59A4A]" /> {o.customerPhone}
+                  <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() =>
+                        setSelectedOrderIds((prev) =>
+                          prev.includes(o.id) ? prev.filter((id) => id !== o.id) : [...prev, o.id],
+                        )
+                      }
+                      aria-label={`Sélectionner commande ${o.id}`}
+                      className="mt-1 accent-[#C59A4A] shrink-0 cursor-pointer"
+                    />
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ShoppingBag className="w-4 h-4 text-[#C59A4A]" />
+                        <h3 className="text-base font-bold text-[#E8D8B8]">
+                          {o.customerFirstName || o.customerLastName
+                            ? `${o.customerFirstName ?? ""} ${o.customerLastName ?? ""}`.trim()
+                            : o.customerName}
+                        </h3>
+                        <span className="text-xs text-[#C59A4A] font-semibold">
+                          {o.amountFcfa.toLocaleString("fr-FR")} FCFA (+{o.pointsEarned} pts)
                         </span>
-                      )}
-                      <span className="inline-flex items-center gap-1">
-                        <Truck className="w-3 h-3 text-[#C59A4A]" /> {o.deliveryMode ?? "Sur place"}
-                        {o.deliveryAddress ? ` — ${o.deliveryAddress}` : ""}
-                        {o.deliveryLandmark ? ` (Repère: ${o.deliveryLandmark})` : ""}
-                        {o.deliveryRecipientPhone ? ` · Dest: ${o.deliveryRecipientPhone}` : ""}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <CreditCard className="w-3 h-3 text-[#C59A4A]" />{" "}
-                        {o.paymentMethod ?? "Espèces en caisse"}
-                      </span>
+                        <ModerationBadges flags={o} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[#E8D8B8]/65">
+                        {o.customerPhone && (
+                          <span className="inline-flex items-center gap-1">
+                            <Phone className="w-3 h-3 text-[#C59A4A]" /> {o.customerPhone}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1">
+                          <Truck className="w-3 h-3 text-[#C59A4A]" /> {o.deliveryMode ?? "Sur place"}
+                          {o.deliveryAddress ? ` — ${o.deliveryAddress}` : ""}
+                          {o.deliveryLandmark ? ` (Repère: ${o.deliveryLandmark})` : ""}
+                          {o.deliveryRecipientPhone ? ` · Dest: ${o.deliveryRecipientPhone}` : ""}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <CreditCard className="w-3 h-3 text-[#C59A4A]" />{" "}
+                          {o.paymentMethod ?? "Espèces en caisse"}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDetailOrder(o)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F0D0A] border border-[#4A2C20]/70 text-xs font-semibold text-[#E8D8B8] hover:border-[#C59A4A] hover:text-[#C59A4A] transition-colors"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> Détails
-                    </button>
+                    <AdminActionMenu
+                      actions={buildModerationActions({
+                        flags: o,
+                        onView: () => setDetailOrder(o),
+                        onEdit: () => {
+                          const nextSummary = prompt("Modifier le résumé des articles :", o.itemsSummary);
+                          if (nextSummary === null) return;
+                          void moderateItems("orders", [o.id], "edit", {
+                            itemsSummary: nextSummary.trim() || o.itemsSummary,
+                          });
+                        },
+                        onDelete: () => {
+                          if (!confirm(`Supprimer la commande de ${o.customerName} ?`)) return;
+                          void moderateItems("orders", [o.id], "delete");
+                        },
+                        onToggleBlock: () =>
+                          void moderateItems("orders", [o.id], o.blocked ? "unblock" : "block"),
+                        onToggleLock: () =>
+                          void moderateItems("orders", [o.id], o.locked ? "unlock" : "lock"),
+                        onToggleBan: () =>
+                          void moderateItems("orders", [o.id], o.banned ? "unban" : "ban"),
+                      })}
+                    />
                     {/* Option 1 : Bouton 1-clic Rattacher carte QR */}
                     {alreadyLinked ? (
                       <span className="text-[11px] px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 inline-flex items-center gap-1">

@@ -16,7 +16,13 @@ export interface ArchivedStatsSnapshot {
   completedTasks: number;
 }
 
-export interface Worker {
+export interface ModerationFlags {
+  blocked?: boolean;
+  locked?: boolean;
+  banned?: boolean;
+}
+
+export interface Worker extends ModerationFlags {
   id: string;
   name: string;
   role: string;
@@ -44,7 +50,7 @@ export interface Shift {
   proposedChangeSummary?: string;
 }
 
-export interface Complaint {
+export interface Complaint extends ModerationFlags {
   id: string;
   title: string;
   clientName: string;
@@ -58,7 +64,7 @@ export interface Complaint {
   proposedChangeSummary?: string;
 }
 
-export interface Review {
+export interface Review extends ModerationFlags {
   id: string;
   author: string;
   rating: number;
@@ -71,7 +77,7 @@ export interface Review {
   repliedAt?: string;
 }
 
-export interface ChatMessage {
+export interface ChatMessage extends ModerationFlags {
   id: string;
   senderName: string;
   senderRole: string;
@@ -170,7 +176,7 @@ export interface CustomerReward {
   usedAt?: string;
 }
 
-export interface CustomerAccount {
+export interface CustomerAccount extends ModerationFlags {
   id: string;
   uuid?: string;
   memberNumber?: number;
@@ -223,7 +229,7 @@ export interface OrderSupportNote {
   createdAt: string;
 }
 
-export interface LoyaltyOrder {
+export interface LoyaltyOrder extends ModerationFlags {
   id: string;
   customerId: string;
   customerName: string;

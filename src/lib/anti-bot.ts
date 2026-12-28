@@ -52,3 +52,41 @@ export function checkHoneypot(rawBody: unknown): boolean {
   const trap = obj.website ?? obj.hp ?? obj._gotcha ?? obj.company_url;
   return typeof trap === "string" && trap.trim().length > 0;
 }
+
+/**
+ * Time-trap anti-bot : si le formulaire renvoie `_loadedAt` et qu'il est soumis trop vite (< minMs), rejet.
+ */
+export function isSubmittedTooFast(rawBody: unknown, minMs = 1500): boolean {
+  if (!rawBody || typeof rawBody !== "object") return false;
+  const loadedAt = Number((rawBody as Record<string, unknown>)._loadedAt);
+  if (!Number.isFinite(loadedAt) || loadedAt <= 0) return false;
+  const elapsed = Date.now() - loadedAt;
+  return elapsed >= 0 && elapsed < minMs;
+}
+
+/**
+ * Vérifie que la requête POST provient bien du domaine autorisé du site (bloque curl/scripts externes).
+ */
+export function isAllowedOrigin(headers: Headers): boolean {
+  const origin = headers.get("origin") ?? "";
+  const referer = headers.get("referer") ?? "";
+  const source = origin || referer;
+  if (!source) {
+    // En production, refuser les POST publics sans Origin ni Referer (scripts directs)
+    return process.env.NODE_ENV !== "production";
+  }
+  try {
+    const host = new URL(source).hostname.toLowerCase();
+    const configuredUrl = process.env.NEXT_PUBLIC_SITE_URL;
+    const configuredHost = configuredUrl ? new URL(configuredUrl).hostname.toLowerCase() : "";
+    return (
+      host === "resto.chreolempire.com" ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.endsWith(".vercel.app") ||
+      (Boolean(configuredHost) && host === configuredHost)
+    );
+  } catch {
+    return false;
+  }
+}

@@ -15,8 +15,10 @@ import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   checkHoneypot,
+  isAllowedOrigin,
   isBlockedEmailDomain,
   isFakePhoneNumber,
+  isSubmittedTooFast,
   isSuspiciousBotText,
 } from "@/lib/anti-bot";
 import {
@@ -320,6 +322,9 @@ export async function POST(request: NextRequest) {
   const crm = await getCrmData();
 
   if (action === "register") {
+    if (!isAllowedOrigin(request.headers)) {
+      return NextResponse.json({ error: "Origine non autorisée" }, { status: 403 });
+    }
     const ip = getClientIp(request.headers);
     const rl = checkRateLimit(`loyalty_reg:${ip}`, 5, 15 * 60 * 1000);
     if (!rl.allowed) {
@@ -328,7 +333,7 @@ export async function POST(request: NextRequest) {
         { status: 429 },
       );
     }
-    if (checkHoneypot(body)) {
+    if (checkHoneypot(body) || isSubmittedTooFast(body)) {
       return NextResponse.json({ ok: true }, { status: 200 });
     }
     const parsed = registerSchema.safeParse(body);
@@ -1156,6 +1161,114 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       customer: sanitizeCustomer(fresh),
       message: "Profil mis à jour avec succès !",
+    });
+  }
+
+  if (action === "admin_bulk_moderate") {
+    const staffSession = await getSession();
+    if (!staffSession || staffSession.role !== "ADMIN") {
+      return NextResponse.json({ error: "Accès administrateur requis" }, { status: 403 });
+    }
+    const schema = z.object({
+      target: z.enum(["customers", "orders"]),
+      ids: z.array(z.string().trim().min(1)).min(1),
+      op: z.enum([
+        "block",
+        "unblock",
+        "lock",
+        "unlock",
+        "ban",
+        "unban",
+        "restore",
+        "delete",
+        "edit",
+      ]),
+      patch: z
+        .object({
+          name: z.string().trim().min(1).max(120).optional(),
+          phone: z.string().trim().min(6).max(40).optional(),
+          email: z.string().trim().email().optional(),
+          itemsSummary: z.string().trim().min(1).max(500).optional(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Données invalides" },
+        { status: 400 },
+      );
+    }
+
+    const { target, ids, op, patch } = parsed.data;
+    const idSet = new Set(ids);
+
+    const applyFlag = <T extends { id: string; blocked?: boolean; locked?: boolean; banned?: boolean }>(
+      item: T,
+    ): T => {
+      if (!idSet.has(item.id)) return item;
+      switch (op) {
+        case "block":
+          return { ...item, blocked: true };
+        case "unblock":
+          return { ...item, blocked: false };
+        case "lock":
+          return { ...item, locked: true };
+        case "unlock":
+          return { ...item, locked: false };
+        case "ban":
+          return { ...item, banned: true };
+        case "unban":
+          return { ...item, banned: false };
+        case "restore":
+          return { ...item, blocked: false, locked: false, banned: false };
+        default:
+          return item;
+      }
+    };
+
+    let nextCustomers = crm.customers;
+    let nextOrders = crm.loyaltyOrders;
+
+    if (target === "customers") {
+      if (op === "delete") {
+        nextCustomers = crm.customers.filter((c) => !idSet.has(c.id));
+      } else if (op === "edit" && patch) {
+        nextCustomers = crm.customers.map((c) =>
+          idSet.has(c.id)
+            ? {
+                ...c,
+                ...(patch.name ? { name: patch.name } : {}),
+                ...(patch.phone ? { phone: patch.phone } : {}),
+                ...(patch.email ? { email: patch.email.toLowerCase() } : {}),
+              }
+            : c,
+        );
+      } else {
+        nextCustomers = crm.customers.map(applyFlag);
+      }
+    } else {
+      if (op === "delete") {
+        nextOrders = crm.loyaltyOrders.filter((o) => !idSet.has(o.id));
+      } else if (op === "edit" && patch?.itemsSummary) {
+        nextOrders = crm.loyaltyOrders.map((o) =>
+          idSet.has(o.id) ? { ...o, itemsSummary: patch.itemsSummary! } : o,
+        );
+      } else {
+        nextOrders = crm.loyaltyOrders.map(applyFlag);
+      }
+    }
+
+    const updated = await saveCrmData({
+      ...crm,
+      customers: nextCustomers,
+      loyaltyOrders: nextOrders,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      orders: updated.loyaltyOrders,
+      customers: updated.customers.map(sanitizeCustomer),
     });
   }
 

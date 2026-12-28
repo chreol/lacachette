@@ -11,6 +11,13 @@ import {
   type Worker,
 } from "@/lib/crm-types";
 
+import {
+  AdminActionMenu,
+  BulkSelectionBar,
+  ModerationBadges,
+  buildModerationActions,
+} from "@/components/admin/AdminActionMenu";
+
 interface PublicWorkerChatProps {
   /** Si fourni depuis le dashboard admin, permet une synchro immédiate */
   initialMessages?: ChatMessage[];
@@ -19,6 +26,7 @@ interface PublicWorkerChatProps {
   onMessagesChange?: (messages: ChatMessage[]) => void;
   compact?: boolean;
   showPublicLink?: boolean;
+  isAdmin?: boolean;
 }
 
 export default function PublicWorkerChat({
@@ -28,7 +36,9 @@ export default function PublicWorkerChat({
   onMessagesChange,
   compact = false,
   showPublicLink = false,
+  isAdmin = false,
 }: PublicWorkerChatProps) {
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [fetchedMessages, setFetchedMessages] = useState<ChatMessage[] | null>(null);
   const [fetchedWorkers, setFetchedWorkers] = useState<
     Pick<Worker, "id" | "name" | "role" | "teamId" | "status">[] | null
@@ -338,6 +348,59 @@ export default function PublicWorkerChat({
           compact ? "max-h-[360px]" : "min-h-[320px] max-h-[55vh]"
         }`}
       >
+        {isAdmin && selectedMsgIds.length > 0 && (
+          <BulkSelectionBar
+            count={selectedMsgIds.length}
+            label="message(s)"
+            onClear={() => setSelectedMsgIds([])}
+            onBlock={() => {
+              const next = messages.map((m) =>
+                selectedMsgIds.includes(m.id) ? { ...m, blocked: true } : m,
+              );
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+              setSelectedMsgIds([]);
+            }}
+            onLock={() => {
+              const next = messages.map((m) =>
+                selectedMsgIds.includes(m.id) ? { ...m, locked: true } : m,
+              );
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+              setSelectedMsgIds([]);
+            }}
+            onBan={() => {
+              const next = messages.map((m) =>
+                selectedMsgIds.includes(m.id) ? { ...m, banned: true } : m,
+              );
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+              setSelectedMsgIds([]);
+            }}
+            onRestore={() => {
+              const next = messages.map((m) =>
+                selectedMsgIds.includes(m.id)
+                  ? { ...m, blocked: false, locked: false, banned: false }
+                  : m,
+              );
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+              setSelectedMsgIds([]);
+            }}
+            onDelete={() => {
+              if (!confirm(`Supprimer ${selectedMsgIds.length} message(s) sélectionné(s) ?`)) return;
+              const next = messages.filter((m) => !selectedMsgIds.includes(m.id));
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+              setSelectedMsgIds([]);
+            }}
+          />
+        )}
         {regularMessages.length === 0 ? (
           <div className="text-center py-10 text-[#E8D8B8]/40 text-sm">
             Aucun message pour le moment. Lancez la discussion avec l&apos;équipe !
@@ -346,43 +409,111 @@ export default function PublicWorkerChat({
           regularMessages.map((msg) => {
             const w = msg.workerId ? workerById.get(msg.workerId) : undefined;
             const team = w ? teamById.get(w.teamId) : undefined;
+            const isChecked = selectedMsgIds.includes(msg.id);
+            const commitMsgs = (next: ChatMessage[]) => {
+              setFetchedMessages(next);
+              mirrorMessagesToLocalStorage(next);
+              onMessagesChange?.(next);
+            };
             return (
               <div
                 key={msg.id}
-                className="bg-[#0F0D0A] border border-[#4A2C20]/50 rounded-xl px-4 py-3 flex items-start justify-between gap-3"
+                className={`bg-[#0F0D0A] border rounded-xl px-4 py-3 flex flex-wrap items-start justify-between gap-3 ${
+                  isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/50"
+                }`}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <span className="text-sm font-semibold text-[#E8D8B8]">{msg.senderName}</span>
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/50 text-[#C59A4A]">
-                      {msg.senderRole}
-                    </span>
-                    {team && (
-                      <span
-                        className="text-[10px] px-2 py-0.5 rounded-full font-medium text-[#171310]"
-                        style={{ backgroundColor: team.color || "#C59A4A" }}
-                      >
-                        {team.name}
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  {isAdmin && (
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() =>
+                        setSelectedMsgIds((prev) =>
+                          prev.includes(msg.id)
+                            ? prev.filter((id) => id !== msg.id)
+                            : [...prev, msg.id],
+                        )
+                      }
+                      aria-label={`Sélectionner le message de ${msg.senderName}`}
+                      className="mt-1 accent-[#C59A4A] shrink-0 cursor-pointer"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      <span className="text-sm font-semibold text-[#E8D8B8]">{msg.senderName}</span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/50 text-[#C59A4A]">
+                        {msg.senderRole}
                       </span>
-                    )}
-                    <span className="text-[11px] text-[#E8D8B8]/35 ml-auto">
-                      {formatTime(msg.createdAt)}
-                    </span>
+                      {team && (
+                        <span
+                          className="text-[10px] px-2 py-0.5 rounded-full font-medium text-[#171310]"
+                          style={{ backgroundColor: team.color || "#C59A4A" }}
+                        >
+                          {team.name}
+                        </span>
+                      )}
+                      <ModerationBadges flags={msg} />
+                      <span className="text-[11px] text-[#E8D8B8]/35 ml-auto">
+                        {formatTime(msg.createdAt)}
+                      </span>
+                    </div>
+                    <p className="text-sm text-[#E8D8B8]/90 whitespace-pre-wrap break-words">{msg.text}</p>
                   </div>
-                  <p className="text-sm text-[#E8D8B8]/90 whitespace-pre-wrap break-words">{msg.text}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleTogglePin(msg)}
-                  title={msg.pinned ? "Désépingler" : "Épingler en haut"}
-                  className={`p-1.5 rounded-lg transition-colors flex-shrink-0 ${
-                    msg.pinned
-                      ? "text-[#C59A4A] bg-[#C59A4A]/15"
-                      : "text-[#E8D8B8]/25 hover:text-[#C59A4A] hover:bg-[#4A2C20]/30"
-                  }`}
-                >
-                  <Pin className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePin(msg)}
+                    title={msg.pinned ? "Désépingler" : "Épingler en haut"}
+                    className={`p-1.5 rounded-lg transition-colors flex-shrink-0 ${
+                      msg.pinned
+                        ? "text-[#C59A4A] bg-[#C59A4A]/15"
+                        : "text-[#E8D8B8]/25 hover:text-[#C59A4A] hover:bg-[#4A2C20]/30"
+                    }`}
+                  >
+                    <Pin className="w-3.5 h-3.5" />
+                  </button>
+                  {isAdmin && (
+                    <AdminActionMenu
+                      actions={buildModerationActions({
+                        flags: msg,
+                        onView: () =>
+                          alert(`Message de ${msg.senderName} (${msg.senderRole})\n\n${msg.text}`),
+                        onEdit: () => {
+                          const nextText = prompt("Modifier le message :", msg.text);
+                          if (nextText === null) return;
+                          commitMsgs(
+                            messages.map((m) =>
+                              m.id === msg.id ? { ...m, text: nextText.trim() || m.text } : m,
+                            ),
+                          );
+                        },
+                        onDelete: () => {
+                          if (!confirm(`Supprimer le message de ${msg.senderName} ?`)) return;
+                          commitMsgs(messages.filter((m) => m.id !== msg.id));
+                        },
+                        onToggleBlock: () =>
+                          commitMsgs(
+                            messages.map((m) =>
+                              m.id === msg.id ? { ...m, blocked: !m.blocked } : m,
+                            ),
+                          ),
+                        onToggleLock: () =>
+                          commitMsgs(
+                            messages.map((m) =>
+                              m.id === msg.id ? { ...m, locked: !m.locked } : m,
+                            ),
+                          ),
+                        onToggleBan: () =>
+                          commitMsgs(
+                            messages.map((m) =>
+                              m.id === msg.id ? { ...m, banned: !m.banned } : m,
+                            ),
+                          ),
+                      })}
+                    />
+                  )}
+                </div>
               </div>
             );
           })

@@ -41,6 +41,11 @@ import {
 import WorkerDetailModal from "@/components/admin/WorkerDetailModal";
 import PublicWorkerChat from "@/components/chat/PublicWorkerChat";
 import CrmInsightsWidgets from "@/components/admin/CrmInsightsWidgets";
+import {
+  BulkSelectionBar,
+  ModerationActionMenu,
+  ModerationBadges,
+} from "@/components/admin/AdminActionMenu";
 
 type TabId =
   | "overview"
@@ -75,6 +80,10 @@ export default function CrmDashboard({
 
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
+  const [selectedComplaintIds, setSelectedComplaintIds] = useState<string[]>([]);
+  const [selectedReviewIds, setSelectedReviewIds] = useState<string[]>([]);
+  const [selectedCrmOrderIds, setSelectedCrmOrderIds] = useState<string[]>([]);
+  const [selectedCrmCustomerIds, setSelectedCrmCustomerIds] = useState<string[]>([]);
   const [bulkTeamId, setBulkTeamId] = useState<string>("");
   const [bulkStatus, setBulkStatus] = useState<"" | WorkerStatus>("");
   const [staffMsgFilterWorkerId, setStaffMsgFilterWorkerId] = useState<string>("");
@@ -582,6 +591,75 @@ export default function CrmDashboard({
     );
     void persistData({ ...data, reviews: nextReviews }, "Réponse à l'avis publiée.");
     setReviewReplyDraft((prev) => ({ ...prev, [reviewId]: "" }));
+  };
+
+  const handleEditComplaint = (c: Complaint) => {
+    const nextDesc = prompt("Modifier la description de la plainte :", c.description);
+    if (nextDesc === null) return;
+    void persistData(
+      {
+        ...data,
+        complaints: data.complaints.map((x) =>
+          x.id === c.id ? { ...x, description: nextDesc.trim() || x.description } : x,
+        ),
+      },
+      "Plainte modifiée",
+    );
+  };
+
+  const handleDeleteComplaint = (c: Complaint) => {
+    if (!confirm(`Supprimer la plainte « ${c.title} » ?`)) return;
+    void persistData(
+      { ...data, complaints: data.complaints.filter((x) => x.id !== c.id) },
+      "Plainte supprimée",
+    );
+  };
+
+  const handleToggleComplaintFlag = (c: Complaint, flag: "blocked" | "locked" | "banned") => {
+    const nextVal = !c[flag];
+    void persistData(
+      {
+        ...data,
+        complaints: data.complaints.map((x) => (x.id === c.id ? { ...x, [flag]: nextVal } : x)),
+      },
+      `Plainte ${nextVal ? "mise à jour" : "réactivée"}`,
+    );
+  };
+
+  const handleEditReview = (rev: { id: string; comment: string }) => {
+    const nextComment = prompt("Modifier le commentaire :", rev.comment);
+    if (nextComment === null) return;
+    void persistData(
+      {
+        ...data,
+        reviews: data.reviews.map((x) =>
+          x.id === rev.id ? { ...x, comment: nextComment.trim() || x.comment } : x,
+        ),
+      },
+      "Avis modifié",
+    );
+  };
+
+  const handleDeleteReview = (rev: { id: string; author: string }) => {
+    if (!confirm(`Supprimer l'avis de ${rev.author} ?`)) return;
+    void persistData(
+      { ...data, reviews: data.reviews.filter((x) => x.id !== rev.id) },
+      "Avis supprimé",
+    );
+  };
+
+  const handleToggleReviewFlag = (
+    rev: { id: string; blocked?: boolean; locked?: boolean; banned?: boolean },
+    flag: "blocked" | "locked" | "banned",
+  ) => {
+    const nextVal = !rev[flag];
+    void persistData(
+      {
+        ...data,
+        reviews: data.reviews.map((x) => (x.id === rev.id ? { ...x, [flag]: nextVal } : x)),
+      },
+      `Avis ${nextVal ? "mis à jour" : "réactivé"}`,
+    );
   };
 
   const handleReplyStaffMessage = (messageId: string) => {
@@ -1350,6 +1428,65 @@ export default function CrmDashboard({
             </button>
           </div>
 
+          {isAdmin && (
+            <BulkSelectionBar
+              count={selectedComplaintIds.length}
+              label="plainte(s)"
+              onClear={() => setSelectedComplaintIds([])}
+              onBlock={() => {
+                const next = {
+                  ...data,
+                  complaints: data.complaints.map((x) =>
+                    selectedComplaintIds.includes(x.id) ? { ...x, blocked: true } : x,
+                  ),
+                };
+                void persistData(next, `${selectedComplaintIds.length} plainte(s) bloquée(s)`);
+                setSelectedComplaintIds([]);
+              }}
+              onLock={() => {
+                const next = {
+                  ...data,
+                  complaints: data.complaints.map((x) =>
+                    selectedComplaintIds.includes(x.id) ? { ...x, locked: true } : x,
+                  ),
+                };
+                void persistData(next, `${selectedComplaintIds.length} plainte(s) verrouillée(s)`);
+                setSelectedComplaintIds([]);
+              }}
+              onBan={() => {
+                const next = {
+                  ...data,
+                  complaints: data.complaints.map((x) =>
+                    selectedComplaintIds.includes(x.id) ? { ...x, banned: true } : x,
+                  ),
+                };
+                void persistData(next, `${selectedComplaintIds.length} plainte(s) bannie(s)`);
+                setSelectedComplaintIds([]);
+              }}
+              onRestore={() => {
+                const next = {
+                  ...data,
+                  complaints: data.complaints.map((x) =>
+                    selectedComplaintIds.includes(x.id)
+                      ? { ...x, blocked: false, locked: false, banned: false }
+                      : x,
+                  ),
+                };
+                void persistData(next, `${selectedComplaintIds.length} plainte(s) réactivée(s)`);
+                setSelectedComplaintIds([]);
+              }}
+              onDelete={() => {
+                if (!confirm(`Supprimer ${selectedComplaintIds.length} plainte(s) sélectionnée(s) ?`)) return;
+                const next = {
+                  ...data,
+                  complaints: data.complaints.filter((x) => !selectedComplaintIds.includes(x.id)),
+                };
+                void persistData(next, `${selectedComplaintIds.length} plainte(s) supprimée(s)`);
+                setSelectedComplaintIds([]);
+              }}
+            />
+          )}
+
           {filteredComplaints.length === 0 ? (
             <div className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-8 text-center text-sm text-[#E8D8B8]/45">
               Aucune plainte dans cette catégorie.
@@ -1358,26 +1495,63 @@ export default function CrmDashboard({
             <div className="space-y-3">
               {filteredComplaints.map((c) => {
                 const assigned = c.workerId ? workerById.get(c.workerId) : undefined;
+                const isChecked = selectedComplaintIds.includes(c.id);
                 return (
                   <div
                     key={c.id}
-                    className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-3"
+                    className={`bg-[#1a1614] border rounded-2xl p-4 space-y-3 ${
+                      isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/60"
+                    }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="text-base font-semibold text-[#E8D8B8]">{c.title}</h4>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-700/40">
-                            {c.severity}
-                          </span>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/60 text-[#C59A4A]">
-                            {c.status}
-                          </span>
+                      <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                        {isAdmin && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() =>
+                              setSelectedComplaintIds((prev) =>
+                                prev.includes(c.id)
+                                  ? prev.filter((id) => id !== c.id)
+                                  : [...prev, c.id],
+                              )
+                            }
+                            aria-label={`Sélectionner la plainte ${c.title}`}
+                            className="mt-1 accent-[#C59A4A] shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="text-base font-semibold text-[#E8D8B8]">{c.title}</h4>
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-700/40">
+                              {c.severity}
+                            </span>
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#4A2C20]/60 text-[#C59A4A]">
+                              {c.status}
+                            </span>
+                            <ModerationBadges flags={c} />
+                          </div>
+                          <p className="text-xs text-[#E8D8B8]/60 mt-1">
+                            Client : <strong className="text-[#E8D8B8]">{c.clientName}</strong> — {c.description}
+                          </p>
                         </div>
-                        <p className="text-xs text-[#E8D8B8]/60 mt-1">
-                          Client : <strong className="text-[#E8D8B8]">{c.clientName}</strong> — {c.description}
-                        </p>
                       </div>
+
+                      {isAdmin && (
+                        <ModerationActionMenu
+                          flags={c}
+                          onView={() =>
+                            alert(
+                              `Plainte : ${c.title}\nClient : ${c.clientName}\nGravité : ${c.severity}\nStatut : ${c.status}\n\n${c.description}`,
+                            )
+                          }
+                          onEdit={() => handleEditComplaint(c)}
+                          onDelete={() => handleDeleteComplaint(c)}
+                          onToggleBlock={() => handleToggleComplaintFlag(c, "blocked")}
+                          onToggleLock={() => handleToggleComplaintFlag(c, "locked")}
+                          onToggleBan={() => handleToggleComplaintFlag(c, "banned")}
+                        />
+                      )}
 
                       {c.status !== "résolue" && (
                         <button
@@ -1452,6 +1626,77 @@ export default function CrmDashboard({
       {/* ── TAB 5 : AVIS CLIENTS ── */}
       {activeTab === "reviews" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {isAdmin && selectedReviewIds.length > 0 && (
+            <div className="md:col-span-2">
+              <BulkSelectionBar
+                count={selectedReviewIds.length}
+                label="avis"
+                onClear={() => setSelectedReviewIds([])}
+                onBlock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      reviews: data.reviews.map((x) =>
+                        selectedReviewIds.includes(x.id) ? { ...x, blocked: true } : x,
+                      ),
+                    },
+                    `${selectedReviewIds.length} avis bloqué(s)`,
+                  );
+                  setSelectedReviewIds([]);
+                }}
+                onLock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      reviews: data.reviews.map((x) =>
+                        selectedReviewIds.includes(x.id) ? { ...x, locked: true } : x,
+                      ),
+                    },
+                    `${selectedReviewIds.length} avis verrouillé(s)`,
+                  );
+                  setSelectedReviewIds([]);
+                }}
+                onBan={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      reviews: data.reviews.map((x) =>
+                        selectedReviewIds.includes(x.id) ? { ...x, banned: true } : x,
+                      ),
+                    },
+                    `${selectedReviewIds.length} avis banni(s)`,
+                  );
+                  setSelectedReviewIds([]);
+                }}
+                onRestore={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      reviews: data.reviews.map((x) =>
+                        selectedReviewIds.includes(x.id)
+                          ? { ...x, blocked: false, locked: false, banned: false }
+                          : x,
+                      ),
+                    },
+                    `${selectedReviewIds.length} avis réactivé(s)`,
+                  );
+                  setSelectedReviewIds([]);
+                }}
+                onDelete={() => {
+                  if (!confirm(`Supprimer ${selectedReviewIds.length} avis sélectionné(s) ?`)) return;
+                  void persistData(
+                    {
+                      ...data,
+                      reviews: data.reviews.filter((x) => !selectedReviewIds.includes(x.id)),
+                    },
+                    `${selectedReviewIds.length} avis supprimé(s)`,
+                  );
+                  setSelectedReviewIds([]);
+                }}
+              />
+            </div>
+          )}
+
           {filteredReviews.length === 0 ? (
             <div className="md:col-span-2 bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-8 text-center text-sm text-[#E8D8B8]/45">
               Aucun avis client. Cliquez sur un équipier pour lui ajouter un avis.
@@ -1460,17 +1705,51 @@ export default function CrmDashboard({
             filteredReviews.map((rev) => {
               const w = workerById.get(rev.workerId);
               const t = teamById.get(rev.teamId);
+              const isChecked = selectedReviewIds.includes(rev.id);
               return (
                 <div
                   key={rev.id}
-                  className="bg-[#1a1614] border border-[#4A2C20]/60 rounded-2xl p-4 space-y-2"
+                  className={`bg-[#1a1614] border rounded-2xl p-4 space-y-2 ${
+                    isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/60"
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#E8D8B8]">{rev.author}</span>
-                    <span className="text-xs text-[#C59A4A]">
-                      {"★".repeat(rev.rating)}
-                      {"☆".repeat(Math.max(0, 5 - rev.rating))}
-                    </span>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isAdmin && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedReviewIds((prev) =>
+                              prev.includes(rev.id)
+                                ? prev.filter((id) => id !== rev.id)
+                                : [...prev, rev.id],
+                            )
+                          }
+                          aria-label={`Sélectionner l'avis de ${rev.author}`}
+                          className="accent-[#C59A4A] shrink-0 cursor-pointer"
+                        />
+                      )}
+                      <span className="font-semibold text-[#E8D8B8] truncate">{rev.author}</span>
+                      <span className="text-xs text-[#C59A4A] shrink-0">
+                        {"★".repeat(rev.rating)}
+                        {"☆".repeat(Math.max(0, 5 - rev.rating))}
+                      </span>
+                      <ModerationBadges flags={rev} />
+                    </div>
+                    {isAdmin && (
+                      <ModerationActionMenu
+                        flags={rev}
+                        onView={() =>
+                          alert(`Avis de ${rev.author} (${rev.rating}/5)\n\n${rev.comment}`)
+                        }
+                        onEdit={() => handleEditReview(rev)}
+                        onDelete={() => handleDeleteReview(rev)}
+                        onToggleBlock={() => handleToggleReviewFlag(rev, "blocked")}
+                        onToggleLock={() => handleToggleReviewFlag(rev, "locked")}
+                        onToggleBan={() => handleToggleReviewFlag(rev, "banned")}
+                      />
+                    )}
                   </div>
                   <p className="text-sm text-[#E8D8B8]/75">{rev.comment}</p>
                   <div className="flex items-center gap-2 text-xs pt-1">
@@ -1523,6 +1802,7 @@ export default function CrmDashboard({
         <PublicWorkerChat
           initialMessages={data.chatMessages}
           initialWorkers={data.workers}
+          isAdmin={isAdmin}
           initialTeams={data.teams}
           showPublicLink
           onMessagesChange={(msgs) => setData((prev) => ({ ...prev, chatMessages: msgs }))}
@@ -1656,49 +1936,212 @@ export default function CrmDashboard({
             <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
               Commandes Clients ({data.loyaltyOrders.length})
             </h3>
+            {isAdmin && (
+              <BulkSelectionBar
+                count={selectedCrmOrderIds.length}
+                label="commande(s)"
+                onClear={() => setSelectedCrmOrderIds([])}
+                onBlock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      loyaltyOrders: data.loyaltyOrders.map((x) =>
+                        selectedCrmOrderIds.includes(x.id) ? { ...x, blocked: true } : x,
+                      ),
+                    },
+                    `${selectedCrmOrderIds.length} commande(s) bloquée(s)`,
+                  );
+                  setSelectedCrmOrderIds([]);
+                }}
+                onLock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      loyaltyOrders: data.loyaltyOrders.map((x) =>
+                        selectedCrmOrderIds.includes(x.id) ? { ...x, locked: true } : x,
+                      ),
+                    },
+                    `${selectedCrmOrderIds.length} commande(s) verrouillée(s)`,
+                  );
+                  setSelectedCrmOrderIds([]);
+                }}
+                onBan={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      loyaltyOrders: data.loyaltyOrders.map((x) =>
+                        selectedCrmOrderIds.includes(x.id) ? { ...x, banned: true } : x,
+                      ),
+                    },
+                    `${selectedCrmOrderIds.length} commande(s) bannie(s)`,
+                  );
+                  setSelectedCrmOrderIds([]);
+                }}
+                onRestore={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      loyaltyOrders: data.loyaltyOrders.map((x) =>
+                        selectedCrmOrderIds.includes(x.id)
+                          ? { ...x, blocked: false, locked: false, banned: false }
+                          : x,
+                      ),
+                    },
+                    `${selectedCrmOrderIds.length} commande(s) réactivée(s)`,
+                  );
+                  setSelectedCrmOrderIds([]);
+                }}
+                onDelete={() => {
+                  if (!confirm(`Supprimer ${selectedCrmOrderIds.length} commande(s) sélectionnée(s) ?`)) return;
+                  void persistData(
+                    {
+                      ...data,
+                      loyaltyOrders: data.loyaltyOrders.filter(
+                        (x) => !selectedCrmOrderIds.includes(x.id),
+                      ),
+                    },
+                    `${selectedCrmOrderIds.length} commande(s) supprimée(s)`,
+                  );
+                  setSelectedCrmOrderIds([]);
+                }}
+              />
+            )}
             {data.loyaltyOrders.length === 0 ? (
               <p className="text-sm text-[#E8D8B8]/45">Aucune commande passée depuis /fidelite.</p>
             ) : (
               <div className="space-y-2.5">
-                {data.loyaltyOrders.map((o) => (
-                  <div
-                    key={o.id}
-                    className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3.5 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-[#E8D8B8]">
-                          {o.customerName} · {o.amountFcfa.toLocaleString("fr-FR")} FCFA
-                        </p>
-                        <p className="text-xs text-[#E8D8B8]/60">{o.itemsSummary}</p>
-                        {o.rewardCodeUsed && (
-                          <p className="text-[11px] text-[#C59A4A] mt-0.5">
-                            Cadeau utilisé : {o.rewardCodeUsed}
-                          </p>
+                {data.loyaltyOrders.map((o) => {
+                  const isChecked = selectedCrmOrderIds.includes(o.id);
+                  return (
+                    <div
+                      key={o.id}
+                      className={`bg-[#0F0D0A] border rounded-xl p-3.5 space-y-2 ${
+                        isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/60"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {isAdmin && (
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                setSelectedCrmOrderIds((prev) =>
+                                  prev.includes(o.id)
+                                    ? prev.filter((id) => id !== o.id)
+                                    : [...prev, o.id],
+                                )
+                              }
+                              aria-label={`Sélectionner commande ${o.id}`}
+                              className="mt-1 accent-[#C59A4A] shrink-0 cursor-pointer"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-sm font-semibold text-[#E8D8B8]">
+                                {o.customerName} · {o.amountFcfa.toLocaleString("fr-FR")} FCFA
+                              </p>
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full ${
+                                  o.status === "payée"
+                                    ? "bg-emerald-950/60 text-emerald-300"
+                                    : "bg-amber-950/60 text-amber-300"
+                                }`}
+                              >
+                                {o.status}
+                              </span>
+                              <ModerationBadges flags={o} />
+                            </div>
+                            <p className="text-xs text-[#E8D8B8]/60 break-words">{o.itemsSummary}</p>
+                            {o.rewardCodeUsed && (
+                              <p className="text-[11px] text-[#C59A4A] mt-0.5">
+                                Cadeau utilisé : {o.rewardCodeUsed}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {isAdmin && (
+                          <ModerationActionMenu
+                            flags={o}
+                            onView={() =>
+                              alert(
+                                `Commande #${o.id}\nClient : ${o.customerName}\nMontant : ${o.amountFcfa.toLocaleString("fr-FR")} FCFA (+${o.pointsEarned} pts)\nStatut : ${o.status}\nPaiement : ${o.paymentMethod ?? "—"}\nLivraison : ${o.deliveryMode ?? "—"}\n\n${o.itemsSummary}`,
+                              )
+                            }
+                            onEdit={() => {
+                              const nextSummary = prompt("Modifier le résumé de la commande :", o.itemsSummary);
+                              if (nextSummary === null) return;
+                              void persistData(
+                                {
+                                  ...data,
+                                  loyaltyOrders: data.loyaltyOrders.map((x) =>
+                                    x.id === o.id
+                                      ? { ...x, itemsSummary: nextSummary.trim() || x.itemsSummary }
+                                      : x,
+                                  ),
+                                },
+                                "Commande modifiée",
+                              );
+                            }}
+                            onDelete={() => {
+                              if (!confirm(`Supprimer la commande de ${o.customerName} ?`)) return;
+                              void persistData(
+                                {
+                                  ...data,
+                                  loyaltyOrders: data.loyaltyOrders.filter((x) => x.id !== o.id),
+                                },
+                                "Commande supprimée",
+                              );
+                            }}
+                            onToggleBlock={() =>
+                              void persistData(
+                                {
+                                  ...data,
+                                  loyaltyOrders: data.loyaltyOrders.map((x) =>
+                                    x.id === o.id ? { ...x, blocked: !x.blocked } : x,
+                                  ),
+                                },
+                                o.blocked ? "Commande débloquée" : "Commande bloquée",
+                              )
+                            }
+                            onToggleLock={() =>
+                              void persistData(
+                                {
+                                  ...data,
+                                  loyaltyOrders: data.loyaltyOrders.map((x) =>
+                                    x.id === o.id ? { ...x, locked: !x.locked } : x,
+                                  ),
+                                },
+                                o.locked ? "Commande déverrouillée" : "Commande verrouillée",
+                              )
+                            }
+                            onToggleBan={() =>
+                              void persistData(
+                                {
+                                  ...data,
+                                  loyaltyOrders: data.loyaltyOrders.map((x) =>
+                                    x.id === o.id ? { ...x, banned: !x.banned } : x,
+                                  ),
+                                },
+                                o.banned ? "Commande débannie" : "Commande bannie",
+                              )
+                            }
+                          />
                         )}
                       </div>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full ${
-                          o.status === "payée"
-                            ? "bg-emerald-950/60 text-emerald-300"
-                            : "bg-amber-950/60 text-amber-300"
-                        }`}
-                      >
-                        {o.status}
-                      </span>
+                      {o.status === "en_attente" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleMarkOrderPaid(o.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Marquer payée (+{o.pointsEarned} pts)
+                        </button>
+                      )}
                     </div>
-                    {o.status === "en_attente" && (
-                      <button
-                        type="button"
-                        onClick={() => void handleMarkOrderPaid(o.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59A4A] text-[#171310] text-xs font-bold hover:opacity-90"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Marquer payée (+{o.pointsEarned} pts)
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1707,32 +2150,196 @@ export default function CrmDashboard({
             <h3 className="font-[family-name:var(--font-playfair)] text-xl text-[#E8D8B8]">
               Clients Fidélité ({data.customers.length})
             </h3>
+            {isAdmin && (
+              <BulkSelectionBar
+                count={selectedCrmCustomerIds.length}
+                label="client(s)"
+                onClear={() => setSelectedCrmCustomerIds([])}
+                onBlock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      customers: data.customers.map((x) =>
+                        selectedCrmCustomerIds.includes(x.id) ? { ...x, blocked: true } : x,
+                      ),
+                    },
+                    `${selectedCrmCustomerIds.length} client(s) bloqué(s)`,
+                  );
+                  setSelectedCrmCustomerIds([]);
+                }}
+                onLock={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      customers: data.customers.map((x) =>
+                        selectedCrmCustomerIds.includes(x.id) ? { ...x, locked: true } : x,
+                      ),
+                    },
+                    `${selectedCrmCustomerIds.length} client(s) verrouillé(s)`,
+                  );
+                  setSelectedCrmCustomerIds([]);
+                }}
+                onBan={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      customers: data.customers.map((x) =>
+                        selectedCrmCustomerIds.includes(x.id) ? { ...x, banned: true } : x,
+                      ),
+                    },
+                    `${selectedCrmCustomerIds.length} client(s) banni(s)`,
+                  );
+                  setSelectedCrmCustomerIds([]);
+                }}
+                onRestore={() => {
+                  void persistData(
+                    {
+                      ...data,
+                      customers: data.customers.map((x) =>
+                        selectedCrmCustomerIds.includes(x.id)
+                          ? { ...x, blocked: false, locked: false, banned: false }
+                          : x,
+                      ),
+                    },
+                    `${selectedCrmCustomerIds.length} client(s) réactivé(s)`,
+                  );
+                  setSelectedCrmCustomerIds([]);
+                }}
+                onDelete={() => {
+                  if (!confirm(`Supprimer ${selectedCrmCustomerIds.length} client(s) sélectionné(s) ?`)) return;
+                  void persistData(
+                    {
+                      ...data,
+                      customers: data.customers.filter(
+                        (x) => !selectedCrmCustomerIds.includes(x.id),
+                      ),
+                    },
+                    `${selectedCrmCustomerIds.length} client(s) supprimé(s)`,
+                  );
+                  setSelectedCrmCustomerIds([]);
+                }}
+              />
+            )}
             {data.customers.length === 0 ? (
               <p className="text-sm text-[#E8D8B8]/45">Aucun compte client créé sur /fidelite.</p>
             ) : (
               <div className="space-y-2.5">
-                {data.customers.map((c) => (
-                  <div
-                    key={c.id}
-                    className="bg-[#0F0D0A] border border-[#4A2C20]/60 rounded-xl p-3.5 flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-[#E8D8B8]">{c.name}</p>
-                      <p className="text-xs text-[#E8D8B8]/50">
-                        {c.phone} · {c.email}
-                      </p>
-                      <p className="text-[11px] text-[#C59A4A] mt-0.5">
-                        QR : {c.qrCodeToken} · {c.rewardsClaimed.length} cadeau(x)
-                      </p>
+                {data.customers.map((c) => {
+                  const isChecked = selectedCrmCustomerIds.includes(c.id);
+                  return (
+                    <div
+                      key={c.id}
+                      className={`bg-[#0F0D0A] border rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 ${
+                        isChecked ? "border-[#C59A4A]" : "border-[#4A2C20]/60"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        {isAdmin && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() =>
+                              setSelectedCrmCustomerIds((prev) =>
+                                prev.includes(c.id)
+                                  ? prev.filter((id) => id !== c.id)
+                                  : [...prev, c.id],
+                              )
+                            }
+                            aria-label={`Sélectionner client ${c.name}`}
+                            className="mt-1 accent-[#C59A4A] shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold text-[#E8D8B8] truncate">{c.name}</p>
+                            <ModerationBadges flags={c} />
+                          </div>
+                          <p className="text-xs text-[#E8D8B8]/50 truncate">
+                            {c.phone} · {c.email}
+                          </p>
+                          <p className="text-[11px] text-[#C59A4A] mt-0.5 truncate">
+                            QR : {c.qrCodeToken} · {c.points} pts · {c.totalSpentFcfa.toLocaleString("fr-FR")} FCFA · {c.rewardsClaimed.length} cadeau(x)
+                          </p>
+                        </div>
+                      </div>
+                      {isAdmin && (
+                        <ModerationActionMenu
+                          flags={c}
+                          onView={() =>
+                            alert(
+                              `Client : ${c.name}\nTél : ${c.phone}\nEmail : ${c.email}\nQR : ${c.qrCodeToken}\nPoints : ${c.points} pts\nDépensé : ${c.totalSpentFcfa.toLocaleString("fr-FR")} FCFA\nCadeaux : ${c.rewardsClaimed.length}`,
+                            )
+                          }
+                          onEdit={() => {
+                            const nextName = prompt("Modifier le nom :", c.name);
+                            if (nextName === null) return;
+                            const nextPts = prompt("Ajuster les points fidélité :", String(c.points));
+                            if (nextPts === null) return;
+                            const ptsNum = Number(nextPts);
+                            void persistData(
+                              {
+                                ...data,
+                                customers: data.customers.map((x) =>
+                                  x.id === c.id
+                                    ? {
+                                        ...x,
+                                        name: nextName.trim() || x.name,
+                                        points: Number.isFinite(ptsNum) ? Math.max(0, Math.round(ptsNum)) : x.points,
+                                      }
+                                    : x,
+                                ),
+                              },
+                              "Client mis à jour",
+                            );
+                          }}
+                          onDelete={() => {
+                            if (!confirm(`Supprimer le client ${c.name} ?`)) return;
+                            void persistData(
+                              {
+                                ...data,
+                                customers: data.customers.filter((x) => x.id !== c.id),
+                              },
+                              "Client supprimé",
+                            );
+                          }}
+                          onToggleBlock={() =>
+                            void persistData(
+                              {
+                                ...data,
+                                customers: data.customers.map((x) =>
+                                  x.id === c.id ? { ...x, blocked: !x.blocked } : x,
+                                ),
+                              },
+                              c.blocked ? "Client débloqué" : "Client bloqué",
+                            )
+                          }
+                          onToggleLock={() =>
+                            void persistData(
+                              {
+                                ...data,
+                                customers: data.customers.map((x) =>
+                                  x.id === c.id ? { ...x, locked: !x.locked } : x,
+                                ),
+                              },
+                              c.locked ? "Client déverrouillé" : "Client verrouillé",
+                            )
+                          }
+                          onToggleBan={() =>
+                            void persistData(
+                              {
+                                ...data,
+                                customers: data.customers.map((x) =>
+                                  x.id === c.id ? { ...x, banned: !x.banned } : x,
+                                ),
+                              },
+                              c.banned ? "Client débanni" : "Client banni",
+                            )
+                          }
+                        />
+                      )}
                     </div>
-                    <div className="text-right">
-                      <p className="text-lg font-bold text-[#C59A4A]">{c.points} pts</p>
-                      <p className="text-[11px] text-[#E8D8B8]/45">
-                        {c.totalSpentFcfa.toLocaleString("fr-FR")} FCFA
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

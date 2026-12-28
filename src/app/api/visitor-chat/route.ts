@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { checkHoneypot, isSuspiciousBotText } from "@/lib/anti-bot";
+import {
+  checkHoneypot,
+  isAllowedOrigin,
+  isSubmittedTooFast,
+  isSuspiciousBotText,
+} from "@/lib/anti-bot";
 import type { Review, VisitorChatMessage } from "@/lib/crm-types";
 
 const createVisitorMessageSchema = z.object({
@@ -36,6 +41,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isAllowedOrigin(request.headers)) {
+    return NextResponse.json({ error: "Origine non autorisée" }, { status: 403 });
+  }
   const ip = getClientIp(request.headers);
   const rl = checkRateLimit(`visitor_chat:${ip}`, 5, 10 * 60 * 1000);
   if (!rl.allowed) {
@@ -52,7 +60,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Corps invalide" }, { status: 400 });
   }
 
-  if (checkHoneypot(body)) {
+  if (checkHoneypot(body) || isSubmittedTooFast(body)) {
     return NextResponse.json({ ok: true }, { status: 200 });
   }
 

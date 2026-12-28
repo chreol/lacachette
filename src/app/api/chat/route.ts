@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { getSession } from "@/lib/session";
 import { getCrmData, saveCrmData } from "@/lib/crm-store";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  checkHoneypot,
+  isAllowedOrigin,
+  isSubmittedTooFast,
+  isSuspiciousBotText,
+} from "@/lib/anti-bot";
 import type { ChatMessage } from "@/lib/crm-types";
 
 const createMessageSchema = z.object({
@@ -39,11 +47,27 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isAllowedOrigin(request.headers)) {
+    return NextResponse.json({ error: "Origine non autorisée" }, { status: 403 });
+  }
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`staff_chat:${ip}`, 10, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Trop de messages envoyés. Réessayez dans quelques minutes." },
+      { status: 429 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: "Corps invalide" }, { status: 400 });
+  }
+
+  if (checkHoneypot(body) || isSubmittedTooFast(body)) {
+    return NextResponse.json({ ok: true }, { status: 200 });
   }
 
   const parsed = createMessageSchema.safeParse(body);
@@ -52,6 +76,13 @@ export async function POST(request: NextRequest) {
       { error: parsed.error.issues[0]?.message ?? "Données invalides" },
       { status: 400 },
     );
+  }
+
+  if (
+    isSuspiciousBotText(parsed.data.senderName) ||
+    isSuspiciousBotText(parsed.data.text)
+  ) {
+    return NextResponse.json({ error: "Contenu non autorisé." }, { status: 400 });
   }
 
   try {
@@ -82,6 +113,11 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Connexion staff requise" }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
