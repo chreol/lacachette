@@ -10,6 +10,7 @@ import { addDaysYmd, isClosedDate, weekdayFromYmd, ymdInYaounde } from '@/lib/op
 import WhatsAppPhoneField from '@/components/WhatsAppPhoneField';
 import ReservationPolicyCard from '@/components/ReservationPolicyCard';
 import ErrorModal from '@/components/ui/ErrorModal';
+import { chreolApiUrl } from '@/lib/chreolApi';
 
 interface SlotAvailability {
   time: string;
@@ -124,7 +125,9 @@ export default function ReservationSection({ events = fallbackEvents }: { events
       setIsLoadingSlots(true);
       setSlotsError(null);
       try {
-        const res = await fetch(`/api/availability?date=${formState.date}&space=${formState.space}`);
+        const res = await fetch(
+          chreolApiUrl(`/public/cachette/availability?date=${encodeURIComponent(formState.date)}&space=${encodeURIComponent(formState.space)}`),
+        );
         const data = await res.json().catch(() => ({}));
         if (cancelled) return;
         if (res.ok) {
@@ -191,7 +194,7 @@ export default function ReservationSection({ events = fallbackEvents }: { events
     setIsSubmitting(true);
 
     try {
-      const res = await fetch('/api/reservations', {
+      const res = await fetch(chreolApiUrl('/public/cachette/reservations'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
