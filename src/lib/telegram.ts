@@ -13,15 +13,14 @@ export async function sendTelegramMessage(
   text: string,
   parseMode: "HTML" | "Markdown" | "MarkdownV2" | "none" = "HTML",
   overrideChatId?: string
-): Promise<void> {
+): Promise<{ ok: boolean; error?: string }> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = overrideChatId?.trim() || process.env.TELEGRAM_CHAT_ID;
 
   if (!token || !chatId) {
-    console.error(
-      "[telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID manquant — message non envoyé."
-    );
-    return;
+    const msg = "TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID manquant";
+    console.error(`[telegram] ${msg} — message non envoyé.`);
+    return { ok: false, error: msg };
   }
 
   const payload: Record<string, unknown> = {
@@ -43,5 +42,7 @@ export async function sendTelegramMessage(
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`[telegram] Échec envoi (${res.status}): ${body}`);
+    return { ok: false, error: `Telegram ${res.status}: ${body.slice(0, 160)}` };
   }
+  return { ok: true };
 }

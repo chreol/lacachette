@@ -36,14 +36,15 @@ function ensureLogoInEmailHtml(html: string): string {
   return `${banner}${html}`;
 }
 
-export async function sendEmail(input: SendEmailInput): Promise<void> {
+export async function sendEmail(input: SendEmailInput): Promise<{ ok: boolean; error?: string }> {
   const apiKey = process.env.BREVO_API_KEY;
   const fromEmail = process.env.EMAIL_FROM_ADDRESS;
   const fromName = process.env.EMAIL_FROM_NAME ?? "La Cachette";
 
   if (!apiKey || !fromEmail) {
-    console.error("[email] BREVO_API_KEY ou EMAIL_FROM_ADDRESS manquant — email non envoyé.");
-    return;
+    const msg = "BREVO_API_KEY ou EMAIL_FROM_ADDRESS manquant";
+    console.error(`[email] ${msg} — email non envoyé.`);
+    return { ok: false, error: msg };
   }
 
   const finalHtml = ensureLogoInEmailHtml(input.html);
@@ -68,5 +69,7 @@ export async function sendEmail(input: SendEmailInput): Promise<void> {
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`[email] Échec envoi Brevo (${res.status}): ${body}`);
+    return { ok: false, error: `Brevo ${res.status}: ${body.slice(0, 160)}` };
   }
+  return { ok: true };
 }

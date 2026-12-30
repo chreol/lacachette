@@ -125,7 +125,7 @@ export async function POST(request: NextRequest) {
     `Expire dans 5 minutes.`;
 
   if (isAdmin) {
-    // ADMIN : envoi simultané sur Email ET Telegram directement comme avant
+    // ADMIN : envoi simultané sur Email ET Telegram directement
     const [mailRes, tgRes] = await Promise.allSettled([
       sendEmail({
         to: [{ email: user.email, name: user.name }],
@@ -135,35 +135,56 @@ export async function POST(request: NextRequest) {
       sendTelegramMessage(telegramText, "HTML"),
     ]);
 
+    const sentEmail = mailRes.status === "fulfilled" && mailRes.value.ok;
+    const sentTelegram = tgRes.status === "fulfilled" && tgRes.value.ok;
+
+    if (!sentEmail && !sentTelegram) {
+      const emailErr = mailRes.status === "fulfilled" ? mailRes.value.error : "Erreur email";
+      const tgErr = tgRes.status === "fulfilled" ? tgRes.value.error : "Erreur Telegram";
+      return NextResponse.json(
+        {
+          error: `Impossible d'envoyer le code OTP (${[emailErr, tgErr].filter(Boolean).join(" / ")}).`,
+        },
+        { status: 502 },
+      );
+    }
+
     await notifyLoginAudit({
       event: "login_otp_sent",
       headers: request.headers,
       email: user.email,
       name: user.name,
       role: "ADMIN",
-      channel: "email + telegram",
+      channel: [sentEmail ? "email" : null, sentTelegram ? "telegram" : null].filter(Boolean).join(" + "),
     });
 
     return NextResponse.json({
       step: "otp",
       email: user.email,
       role: "ADMIN",
-      channel: "both",
-      sentEmail: mailRes.status === "fulfilled",
-      sentTelegram: tgRes.status === "fulfilled",
+      channel: sentEmail && sentTelegram ? "both" : sentEmail ? "email" : "telegram",
+      sentEmail,
+      sentTelegram,
     });
   }
 
   // STAFF : envoi uniquement sur le canal choisi (Email OU Telegram)
-  if (channel === "email") {
-    await sendEmail({
-      to: [{ email: user.email, name: user.name }],
-      subject: `🔐 Code de connexion Staff : ${otp}`,
-      html: emailHtml,
-    }).catch((err) => console.error("[auth/login] email staff échoué", err));
-  } else {
-    await sendTelegramMessage(telegramText, "HTML", telegramChatId || undefined).catch((err) =>
-      console.error("[auth/login] telegram staff échoué", err),
+  const delivery =
+    channel === "email"
+      ? await sendEmail({
+          to: [{ email: user.email, name: user.name }],
+          subject: `🔐 Code de connexion Staff : ${otp}`,
+          html: emailHtml,
+        }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : "Erreur email" }))
+      : await sendTelegramMessage(telegramText, "HTML", telegramChatId || undefined).catch((err) => ({
+          ok: false,
+          error: err instanceof Error ? err.message : "Erreur Telegram",
+        }));
+
+  if (!delivery.ok) {
+    return NextResponse.json(
+      { error: `Impossible d'envoyer le code OTP par ${channel} (${delivery.error ?? "erreur inconnue"}).` },
+      { status: 502 },
     );
   }
 
